@@ -1,0 +1,22 @@
+departments:
+  north:
+    name: 华北运营
+    regions: [R004]
+  east:
+    name: 华东运营
+    regions: [R002, R005]
+
+# 键填写所配置身份提供方为本应用签发的 sub，显示名称只用于界面。
+members:
+  replace-with-north-subject:
+    name: 华北试点用户
+    department: north
+    role: analyst
+  replace-with-east-subject:
+    name: 华东试点用户
+    department: east
+    role: analyst
+  replace-with-admin-subject:
+    name: 试点管理员
+    department: north
+    role: admin

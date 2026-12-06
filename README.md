@@ -56,7 +56,13 @@
 
 - 问数前检查：核对真实表字段，数据不足时说明缺少的信息；问题含糊或指标口径未明确时先追问，并支持原会话补充和历史恢复。详见 [信息检查与追问](docs/query-answerability.md)。
 
+- 问数评测：基于教学数仓的 24 道样本覆盖结果、追问和数据不足，可独立运行真实模型评测。查询日志记录节点耗时、模型用量和 SQL 修正次数。详见 [问数评测与耗时](docs/query-evaluation.md)。
+
 - 后台管理: 独立 `/#/admin` 管理台，支持数据源/模型配置与测试、表字段和指标维护、知识库构建、查询筛选与操作审计。详见 [后台管理台](docs/admin-console.md)。
+
+- 企业问数试点可接入 OIDC，按账号归属和部门大区授权查询 GMV 与订单数。配置与验收见 [双部门企业问数试点](docs/enterprise-pilot.md)。
+
+- 知识库支持候选构建、在线发布和回滚。见 [知识库发布与回滚](docs/knowledge-release.md)。
 
 - 混合检索: 默认本地模式使用嵌入式 `Qdrant` 完成字段和指标语义召回，并使用本地持久化字段值索引；外部模式可切换到 `Elasticsearch`。
 - 本地检索缓存: 跨请求复用字段值索引和分词结果，文件变化或索引重建时失效；最多一秒重新读取一次内容，覆盖保留时间戳的外部改写。
@@ -166,7 +172,7 @@ EMBEDDING_MODEL_PATH=models/bge-large-zh-v1.5
 uv run python -m app.scripts.build_meta_knowledge -c conf/meta_config.yaml
 ```
 
-这一步会从 `dw` 读取真实表结构和字段值，将结构化元数据写入 `meta`，并生成 `.local-data/qdrant` 和 `.local-data/value_index.json`。构建脚本可以重复执行。
+这一步从 `dw` 读取真实表结构和字段值，初始化 `meta`、`.local-data/qdrant` 和 `.local-data/value_index.json`。首次备好后端前使用此脚本，后续日常发布在后台创建候选版本。
 
 ### 6. 启动后端
 
@@ -182,7 +188,7 @@ pnpm install
 pnpm dev
 ```
 
-默认前端通过 `/api` 代理到 `http://127.0.0.1:8001`。需要手动改地址时，调整 `frontend/.env` 里的 `VITE_DEV_PROXY_TARGET` 或 `VITE_API_BASE_URL`。完整模式下不提供公网认证能力，建议仅在本地或受保护网络中运行。
+默认前端通过 `/api` 代理到 `http://127.0.0.1:8001`。需要改本机代理地址时，调整 `frontend/.env` 里的 `VITE_DEV_PROXY_TARGET`。本机模式的问数和管理接口限回环地址；企业试点使用同源入口和 OIDC，详见 [部署说明](docs/enterprise-pilot.md)。
 
 如果需要连接独立的 Qdrant、Elasticsearch 和 Embedding 服务，将 `SMART_DATA_QUERYING_AGENT_LOCAL_MODE` 设置为 `false`，并按 `conf/app_config.yaml` 配置对应地址。
 
@@ -202,6 +208,6 @@ Navicat 里直接连本机 `3306` 就能看到这两个库。
 
 当前版本已经打通本地 MySQL、元数据构建、本地向量检索、字段值检索、问数链路、SQL 历史留存，以及前端两栏工作台、图表、结果表格和 CSV 导出。完整模式依赖缺失时会在启动阶段明确报错，不会自动降级到演示链路。
 
-现已提供本机后台管理台，从侧栏进入“后台管理”即可使用。数据源和模型配置保存后需要重启后端，元数据保存后需要构建知识库才会应用到问数。默认单个后端进程运行。
+从侧栏可进入后台管理台。数据源和模型配置保存后需要重启后端，元数据通过候选构建和发布生效。试点使用单个后端工作进程。
 
-验证命令：`uv run pytest -q`、`uv run ruff check .`、`uv run ruff format --check .`；前端在 `frontend` 目录执行 `pnpm lint` 和 `pnpm build`。本轮验收范围及结果见 [优化收尾实施记录](docs/superpowers/plans/2026-11-02-optimization-followup.md)。项目适合本地演示和二次开发；登录鉴权与数据库权限收紧暂未纳入本轮。
+验证命令为 `uv run pytest -q`、`uv run ruff check .`、`uv run ruff format --check .`。前端在 `frontend` 目录执行 `pnpm lint` 和 `pnpm build`。企业试点验收见 [双部门问数试点](docs/enterprise-pilot.md)。

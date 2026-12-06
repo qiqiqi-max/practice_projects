@@ -4,6 +4,8 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from app.conf.metric_calculation import MetricCalculation
+
 Identifier = Annotated[
     str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$", max_length=64)
 ]
@@ -38,6 +40,15 @@ class Metric(BaseModel):
     description: str = Field(default="", max_length=10000)
     relevant_columns: list[str] = Field(default_factory=list, max_length=1000)
     alias: list[Label] = Field(default_factory=list, max_length=100)
+    calculation: MetricCalculation | None = None
+
+    @model_validator(mode="after")
+    def validate_calculation(self) -> Self:
+        if self.calculation:
+            if not self.description.strip():
+                raise ValueError("使用结构化计算时须填写业务说明 (description)")
+            self.calculation.formula(self.relevant_columns)
+        return self
 
 
 class MetadataUpdate(BaseModel):
@@ -79,3 +90,10 @@ class MetadataUpdate(BaseModel):
                     f"指标 {metric.name} 引用了不存在的字段：{', '.join(sorted(missing))}"
                 )
         return self
+
+
+class ReleaseSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_active: str = Field(min_length=1, max_length=32)
+    expected_epoch: int = Field(ge=0)

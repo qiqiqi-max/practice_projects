@@ -6,7 +6,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Integer, String, Text, func
+from sqlalchemy import DateTime, Index, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import JSON
 
@@ -17,6 +17,15 @@ class QueryHistoryMySQL(Base):
     """问数历史表对应的 ORM 模型"""
 
     __tablename__ = "query_history"
+    __table_args__ = (
+        Index(
+            "ix_query_history_owner_scope_updated",
+            "owner_id",
+            "department_id",
+            "scope_key",
+            "updated_at",
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, comment="记录编号")
     query: Mapped[str] = mapped_column(Text, nullable=False, comment="用户问题")
@@ -35,6 +44,16 @@ class QueryHistoryMySQL(Base):
     sql: Mapped[str | None] = mapped_column(Text, comment="最终执行或最后校验的 SQL")
     response: Mapped[dict | None] = mapped_column(
         JSON, nullable=True, comment="信息缺失说明、追问及可信补充上下文"
+    )
+    result_context: Mapped[dict | None] = mapped_column(
+        JSON, comment="本次执行采用的指标口径与日期筛选"
+    )
+    owner_id: Mapped[str | None] = mapped_column(String(64), comment="查询拥有者")
+    department_id: Mapped[str | None] = mapped_column(
+        String(64), comment="查询所属部门"
+    )
+    scope_key: Mapped[str | None] = mapped_column(
+        String(64), comment="提交查询时的数据范围"
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), nullable=False, comment="创建时间"

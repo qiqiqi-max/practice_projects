@@ -8,11 +8,13 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Connection, desc, inspect, select, text, update
+from sqlalchemy import Connection, desc, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.query_access import QueryAccess, history_owner
 from app.entities.query_history import QueryHistory, QueryHistorySummary
 from app.models.query_history import QueryHistoryMySQL
+from app.repositories.mysql.meta.schema import ensure_nullable_columns
 from app.services.result_summary import count_result_rows
 
 # running 状态超过该时长仍未更新，视为服务重启或连接中断遗留的记录
@@ -25,26 +27,18 @@ def ensure_query_history_columns(connection: Connection) -> list[str]:
     create(checkfirst=True) 只会建新表，不会给旧表加列，所以启动时在这里做一次轻量迁移。
     """
     table = QueryHistoryMySQL.__table__
-    existing = {
-        column["name"] for column in inspect(connection).get_columns(table.name)
-    }
-    preparer = connection.dialect.identifier_preparer
-    added: list[str] = []
-    for column in table.columns:
-        if column.name in existing:
-            continue
-        if not column.nullable:
-            # 非空列需要默认值或数据回填，不能自动补，交给人工迁移
-            raise RuntimeError(f"query_history 缺少非空列 {column.name}，请手动迁移")
-        column_type = column.type.compile(dialect=connection.dialect)
-        connection.execute(
-            text(
-                f"ALTER TABLE {preparer.quote(table.name)} "
-                f"ADD COLUMN {preparer.quote(column.name)} {column_type}"
-            )
-        )
-        added.append(column.name)
+    added = ensure_nullable_columns(connection, table)
+    for index in table.indexes:
+        if index.name == "ix_query_history_owner_scope_updated":
+            index.create(connection, checkfirst=True)
     return added
+
+
+def history_scope_filters(access: QueryAccess | None = None):
+    return tuple(
+        getattr(QueryHistoryMySQL, key) == value
+        for key, value in history_owner(access).items()
+    )
 
 
 class QueryHistoryRunningError(Exception):
@@ -54,8 +48,18 @@ class QueryHistoryRunningError(Exception):
 class QueryHistoryRepository:
     """封装查询历史的持久化操作"""
 
-    def __init__(self, session: AsyncSession):
+    def __init__(self, session: AsyncSession, access: QueryAccess | None = None):
         self.session = session
+        self.access = access
+
+    async def _get_owned(self, history_id: str) -> QueryHistoryMySQL | None:
+        result = await self.session.execute(
+            select(QueryHistoryMySQL).where(
+                QueryHistoryMySQL.id == history_id,
+                *history_scope_filters(self.access),
+            )
+        )
+        return result.scalar_one_or_none()
 
     @staticmethod
     def _json_safe(value: Any) -> Any:
@@ -84,6 +88,7 @@ class QueryHistoryRepository:
             status="running",
             summary="连接中...",
             row_count=0,
+            **history_owner(self.access),
         )
         self.session.add(model)
         await self.session.commit()
@@ -91,11 +96,17 @@ class QueryHistoryRepository:
         return self.to_entity(model)
 
     async def mark_done(
-        self, history_id: str, result: object, summary: str, sql: str | None = None
+        self,
+        history_id: str,
+        result: object,
+        summary: str,
+        sql: str | None = None,
+        *,
+        result_context: dict | None = None,
     ):
         """把问数记录标记为成功，并保存结构化结果和执行的 SQL"""
 
-        model = await self.session.get(QueryHistoryMySQL, history_id)
+        model = await self._get_owned(history_id)
         if not model:
             return
 
@@ -105,6 +116,7 @@ class QueryHistoryRepository:
         model.row_count = count_result_rows(result)
         model.error = None
         model.response = None
+        model.result_context = result_context
         model.sql = sql
         model.updated_at = datetime.now()
         try:
@@ -116,7 +128,7 @@ class QueryHistoryRepository:
     async def mark_error(self, history_id: str, message: str, sql: str | None = None):
         """把问数记录标记为失败，sql 为空时保留已有值"""
 
-        model = await self.session.get(QueryHistoryMySQL, history_id)
+        model = await self._get_owned(history_id)
         if not model:
             return
 
@@ -124,6 +136,7 @@ class QueryHistoryRepository:
         model.summary = message
         model.error = message
         model.response = None
+        model.result_context = None
         if sql is not None:
             model.sql = sql
         model.updated_at = datetime.now()
@@ -137,12 +150,13 @@ class QueryHistoryRepository:
         """Persist a useful business reply without inventing a table or an error."""
         if response.get("status") not in {"clarify", "unsupported"}:
             raise ValueError("仅允许保存待补充或数据不足的业务回复")
-        model = await self.session.get(QueryHistoryMySQL, history_id)
+        model = await self._get_owned(history_id)
         if not model:
             return
         model.status = response["status"]
         model.summary = response["message"]
         model.response = self._json_safe(response)
+        model.result_context = None
         model.result = None
         model.sql = None
         model.error = None
@@ -156,7 +170,7 @@ class QueryHistoryRepository:
 
     async def delete(self, history_id: str) -> bool:
         """删除指定的查询历史记录，仍在运行的记录不允许删除。"""
-        model = await self.session.get(QueryHistoryMySQL, history_id)
+        model = await self._get_owned(history_id)
         if not model:
             return False
         # 超过时限仍为 running 的记录视为已中断，允许删除，避免永远删不掉
@@ -194,6 +208,7 @@ class QueryHistoryRepository:
             .where(
                 QueryHistoryMySQL.id == history_id,
                 QueryHistoryMySQL.status == "running",
+                *history_scope_filters(self.access),
             )
             .values(
                 # 停止与执行失败区分开，不属于错误，error 字段保持为空
@@ -220,6 +235,7 @@ class QueryHistoryRepository:
                 QueryHistoryMySQL.created_at,
                 QueryHistoryMySQL.updated_at,
             )
+            .where(*history_scope_filters(self.access))
             .order_by(desc(QueryHistoryMySQL.updated_at), desc(QueryHistoryMySQL.id))
             .limit(limit)
         )
@@ -227,7 +243,7 @@ class QueryHistoryRepository:
 
     async def get_by_id(self, history_id: str) -> QueryHistory | None:
         """按需读取单条记录的结果与 SQL。"""
-        model = await self.session.get(QueryHistoryMySQL, history_id)
+        model = await self._get_owned(history_id)
         return self.to_entity(model) if model is not None else None
 
     @staticmethod
@@ -244,6 +260,7 @@ class QueryHistoryRepository:
             error=model.error,
             sql=model.sql,
             response=model.response,
+            result_context=model.result_context,
             created_at=model.created_at,
             updated_at=model.updated_at,
         )

@@ -14,6 +14,7 @@ from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from app.api.dependencies import get_query_history_repository, get_query_service
+from app.api.pilot_auth import require_query_access
 from app.api.schemas.query_history_schema import (
     QueryHistoryItem,
     QueryHistorySummaryItem,
@@ -28,7 +29,7 @@ from app.services.query_clarification import ClarificationError
 from app.services.query_service import QueryService
 
 # 当前模块只维护查询相关接口，避免后续所有 API 都挤在 main.py 中
-query_router = APIRouter()
+query_router = APIRouter(dependencies=[Depends(require_query_access)])
 
 # 关闭生成器时等待收尾逻辑的最长时间
 STREAM_CLOSE_TIMEOUT_SECONDS = 10

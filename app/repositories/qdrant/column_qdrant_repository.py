@@ -12,6 +12,7 @@ from qdrant_client.http.models import PointStruct
 from qdrant_client.models import Distance, VectorParams
 
 from app.conf.app_config import app_config
+from app.core.knowledge_version import LEGACY_VERSION, versioned_name
 from app.entities.column_info import ColumnInfo
 
 
@@ -20,8 +21,12 @@ class ColumnQdrantRepository:
 
     collection_name = "column_info_collection"
 
-    def __init__(self, client: AsyncQdrantClient):
+    def __init__(self, client: AsyncQdrantClient, version: str = LEGACY_VERSION):
         self.client = client
+        self.collection_name = versioned_name(self.collection_name, version)
+
+    async def count(self) -> int:
+        return (await self.client.count(self.collection_name, exact=True)).count
 
     async def ensure_collection(self):
         """确保字段向量集合存在，并按配置中的维度初始化"""

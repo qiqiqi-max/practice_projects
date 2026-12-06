@@ -8,7 +8,7 @@ Repository 自身只关心“如何写入”，而“哪些写操作要放在同
 问数链路运行时也会从这里读取元数据，用来把召回到的 id 补齐成完整实体
 """
 
-from sqlalchemy import select, text
+from sqlalchemy import inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.entities.column_info import ColumnInfo
@@ -30,6 +30,29 @@ class MetaMySQLRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
+    async def get_published_metrics(self, *, optional: bool = False) -> list[dict]:
+        if optional:
+            connection = await self.session.connection()
+            exists = await connection.run_sync(
+                lambda conn: inspect(conn).has_table(MetricInfoMySQL.__tablename__)
+            )
+            if not exists:
+                return []
+        result = await self.session.execute(
+            select(MetricInfoMySQL).order_by(MetricInfoMySQL.id)
+        )
+        return [
+            {
+                "id": metric.id,
+                "name": metric.name,
+                "description": metric.description or "",
+                "relevant_columns": metric.relevant_columns or [],
+                "alias": metric.alias or [],
+                "calculation": metric.calculation,
+            }
+            for metric in result.scalars().all()
+        ]
+
     async def get_query_catalog(self) -> dict:
         """Read the full registered catalog, independently of similarity retrieval."""
         tables = (
@@ -50,15 +73,7 @@ class MetaMySQLRepository:
             .scalars()
             .all()
         )
-        metrics = (
-            (
-                await self.session.execute(
-                    select(MetricInfoMySQL).order_by(MetricInfoMySQL.id)
-                )
-            )
-            .scalars()
-            .all()
-        )
+        metrics = await self.get_published_metrics()
         return {
             "tables": [
                 {
@@ -81,16 +96,7 @@ class MetaMySQLRepository:
                 }
                 for table in tables
             ],
-            "metrics": [
-                {
-                    "id": metric.id,
-                    "name": metric.name,
-                    "description": metric.description or "",
-                    "relevant_columns": metric.relevant_columns or [],
-                    "alias": metric.alias or [],
-                }
-                for metric in metrics
-            ],
+            "metrics": metrics,
         }
 
     def save_table_infos(self, table_infos: list[TableInfo]):

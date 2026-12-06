@@ -7,9 +7,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.admin_access import AdminRoute, require_local_admin
-from app.api.dependencies import get_meta_session, get_query_history_repository
-from app.api.schemas.admin_knowledge_schema import MetadataUpdate
+from app.api.admin_access import AdminRoute
+from app.api.dependencies import get_legacy_history_repository, get_meta_session
+from app.api.pilot_auth import require_admin_access
+from app.api.schemas.admin_knowledge_schema import MetadataUpdate, ReleaseSelection
 from app.api.schemas.admin_settings_schema import (
     DatabaseSettingsInput,
     ModelSettingsInput,
@@ -24,6 +25,7 @@ from app.clients.mysql_client_manager import (
 )
 from app.clients.qdrant_client_manager import qdrant_client_manager
 from app.conf.app_config import app_config
+from app.core.log import logger
 from app.core.maintenance import maintenance
 from app.models.query_history import QueryHistoryMySQL
 from app.repositories.mysql.meta.query_history_repository import (
@@ -39,7 +41,7 @@ admin_router = APIRouter(
     prefix="/api/admin",
     tags=["admin"],
     route_class=AdminRoute,
-    dependencies=[Depends(require_local_admin)],
+    dependencies=[Depends(require_admin_access)],
 )
 
 
@@ -132,10 +134,52 @@ async def builds():
     return await asyncio.to_thread(knowledge_service.list_builds)
 
 
+def _record_knowledge_audit(action: str, status: str, message: str) -> None:
+    try:
+        audit.record(action, status, message)
+    except Exception as exc:
+        logger.error("知识库审计写入失败 {} ({})", action, type(exc).__name__)
+
+
 @admin_router.post("/builds", status_code=202)
 async def start_build():
     result = await knowledge_service.start_build()
-    audit.record("knowledge.build", "running", "已启动知识库重建，进度见构建记录。")
+    _record_knowledge_audit(
+        "knowledge.build", "running", "已启动候选构建，进度见构建记录。"
+    )
+    return result
+
+
+@admin_router.get("/releases")
+async def list_releases():
+    return await asyncio.to_thread(knowledge_service.release_status)
+
+
+@admin_router.post("/releases/{version}/activate")
+async def activate_release(version: str, payload: ReleaseSelection):
+    result = await knowledge_service.activate(
+        version,
+        expected_active=payload.expected_active,
+        expected_epoch=payload.expected_epoch,
+    )
+    _record_knowledge_audit(
+        "knowledge.release.activate",
+        "done",
+        f"已发布知识库版本 {result['active_version']}。",
+    )
+    return result
+
+
+@admin_router.post("/releases/rollback")
+async def rollback_release(payload: ReleaseSelection):
+    result = await knowledge_service.rollback(
+        expected_active=payload.expected_active, expected_epoch=payload.expected_epoch
+    )
+    _record_knowledge_audit(
+        "knowledge.release.rollback",
+        "done",
+        f"已回滚到知识库版本 {result['active_version']}。",
+    )
     return result
 
 
@@ -156,7 +200,7 @@ async def queries(
 async def query_detail(
     history_id: str,
     repository: Annotated[
-        QueryHistoryRepository, Depends(get_query_history_repository)
+        QueryHistoryRepository, Depends(get_legacy_history_repository)
     ],
 ):
     detail = await repository.get_by_id(history_id)
@@ -169,7 +213,7 @@ async def query_detail(
 async def delete_query(
     history_id: str,
     repository: Annotated[
-        QueryHistoryRepository, Depends(get_query_history_repository)
+        QueryHistoryRepository, Depends(get_legacy_history_repository)
     ],
 ):
     try:
@@ -232,12 +276,11 @@ async def overview():
     try:
         async with asyncio.timeout(5):
             client = qdrant_client_manager.client
-            column_info = await client.get_collection(
-                ColumnQdrantRepository.collection_name
-            )
-            metric_info = await client.get_collection(
-                MetricQdrantRepository.collection_name
-            )
+            version = metadata["active_version"]
+            columns = ColumnQdrantRepository(client, version)
+            metrics = MetricQdrantRepository(client, version)
+            column_info = await client.get_collection(columns.collection_name)
+            metric_info = await client.get_collection(metrics.collection_name)
         services.append(
             {
                 "name": "Qdrant",
@@ -293,7 +336,8 @@ async def overview():
         "query_status": query_status,
         "services": services,
         "knowledge": {
-            key: metadata[key] for key in ("revision", "built_revision", "dirty")
+            key: metadata[key]
+            for key in ("revision", "built_revision", "dirty", "active_version")
         },
         "restart_required": settings["restart_required"],
     }

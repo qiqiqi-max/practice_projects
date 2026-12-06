@@ -49,7 +49,9 @@ class History:
     async def mark_error(self, history_id, message, sql=None):
         self.errors.append(message)
 
-    async def mark_done(self, history_id, data, summary, sql=None):
+    async def mark_done(
+        self, history_id, data, summary, sql=None, *, result_context=None
+    ):
         self.done.append(data)
 
 

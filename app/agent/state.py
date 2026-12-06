@@ -7,7 +7,7 @@ State 是 LangGraph 各节点之间传递和更新的共享数据
 SQL 生成闭环会继续写入候选 SQL 以及校验错误信息，用于控制校正或执行分支
 """
 
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from app.entities.column_info import ColumnInfo
 from app.entities.metric_info import MetricInfo
@@ -60,6 +60,12 @@ class DBInfoState(TypedDict):
     version: str
 
 
+class PreparedRecall(TypedDict):
+    column_embeddings: list[list[float]]
+    metric_embeddings: list[list[float]]
+    value_keywords: list[str] | None
+
+
 class DataAgentState(TypedDict):
     """一次问数链路中的核心状态"""
 
@@ -68,6 +74,7 @@ class DataAgentState(TypedDict):
     query_catalog: dict  # 与真实数据源交叉核对后的完整元数据
     clarification_context: dict  # 后端历史中读取的原问题和用户补充
     keywords: list[str]  # 抽取的关键词
+    prepared_recall: NotRequired[PreparedRecall]
     retrieved_column_infos: list[ColumnInfo]  # 检索到的字段信息
     retrieved_metric_infos: list[MetricInfo]  # 检索到的指标信息
     retrieved_value_infos: list[ValueInfo]  # 检索到的取值信息

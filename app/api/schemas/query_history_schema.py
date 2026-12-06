@@ -29,3 +29,4 @@ class QueryHistoryItem(QueryHistorySummaryItem):
     result: Any
     sql: str | None = None
     response: dict | None = None
+    result_context: dict | None = None

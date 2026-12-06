@@ -17,6 +17,7 @@ from app.agent.keyword_utils import dedupe_preserve_order
 from app.agent.llm import llm
 from app.agent.state import DataAgentState
 from app.core.log import logger
+from app.core.query_metrics import measure_phase
 from app.entities.column_info import ColumnInfo
 from app.prompt.prompt_loader import load_prompt
 
@@ -36,31 +37,43 @@ async def recall_column(state: DataAgentState, runtime: Runtime[DataAgentContext
         column_qdrant_repository = runtime.context["column_qdrant_repository"]
         embedding_client = runtime.context["embedding_client"]
 
-        # 用 LLM 把用户问法扩展成“字段语义”列表，例如“销售总额”可扩展出“销售金额”
-        prompt = PromptTemplate(
-            template=load_prompt("extend_keywords_for_column_recall"),
-            input_variables=["query"],
-        )
-        # 提示词要求模型只输出 JSON 数组，解析后 result 就是 list[str]
-        output_parser = JsonOutputParser()
-        # LCEL 管道：填充提示词 -> 调用模型 -> 解析 JSON
-        chain = prompt | llm | output_parser
+        metrics = runtime.context.get("query_metrics")
+        if (prepared := state.get("prepared_recall")) is not None:
+            embeddings = prepared["column_embeddings"]
+        else:
+            # 用 LLM 把用户问法扩展成“字段语义”列表，例如“销售总额”可扩展出“销售金额”
+            prompt = PromptTemplate(
+                template=load_prompt("extend_keywords_for_column_recall"),
+                input_variables=["query"],
+            )
+            # 提示词要求模型只输出 JSON 数组，解析后 result 就是 list[str]
+            output_parser = JsonOutputParser()
+            # LCEL 管道：填充提示词 -> 调用模型 -> 解析 JSON
+            chain = prompt | llm | output_parser
 
-        result = await chain.ainvoke({"query": query})
+            with measure_phase(metrics, "recall.column.expand"):
+                result = await chain.ainvoke({"query": query})
 
-        # 原始关键词和 LLM 扩展词一起参与召回，保序去重以保证请求顺序稳定
-        keywords = dedupe_preserve_order([*keywords, *result])
+            # 原始关键词和 LLM 扩展词一起参与召回，保序去重以保证请求顺序稳定
+            keywords = dedupe_preserve_order([*keywords, *result])
 
-        # 查询词必须先转成向量，才能和第 9 章写入 Qdrant 的字段向量做相似度检索
-        # 所有关键词合并成一次批量 Embedding，只做一次模型前向计算
-        # 关键词为空时不发起请求，远程 Embedding 服务不一定接受空批次
-        embeddings = (
-            await embedding_client.aembed_documents(keywords) if keywords else []
-        )
+            # 查询词必须先转成向量，才能和第 9 章写入 Qdrant 的字段向量做相似度检索
+            # 所有关键词合并成一次批量 Embedding，只做一次模型前向计算
+            # 关键词为空时不发起请求，远程 Embedding 服务不一定接受空批次
+            with measure_phase(metrics, "recall.column.embed"):
+                embeddings = (
+                    await embedding_client.aembed_documents(keywords)
+                    if keywords
+                    else []
+                )
         # 各关键词的检索互不依赖，并发执行；gather 按入参顺序返回结果
-        search_results: list[list[ColumnInfo]] = await asyncio.gather(
-            *(column_qdrant_repository.search(embedding) for embedding in embeddings)
-        )
+        with measure_phase(metrics, "recall.column.search"):
+            search_results: list[list[ColumnInfo]] = await asyncio.gather(
+                *(
+                    column_qdrant_repository.search(embedding)
+                    for embedding in embeddings
+                )
+            )
 
         # 用字段 id 做唯一键，因为多个关键词、同一字段的多个向量点都可能命中同一个字段
         # 按关键词顺序、再按命中顺序写入，保留首次出现的字段

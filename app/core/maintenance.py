@@ -1,4 +1,4 @@
-"""进程内问数与知识重建互斥；失败后须成功重建才能恢复问数。"""
+"""Track active queries and availability independently of candidate builds."""
 
 from contextlib import asynccontextmanager
 from threading import RLock
@@ -24,7 +24,7 @@ class MaintenanceState:
     def check_query(self) -> None:
         with self._lock:
             if self._blocked:
-                raise HTTPException(409, "知识库正在维护，请在成功重建后重新问数")
+                raise HTTPException(409, "当前知识库不可用，请发布可用版本后重新问数")
 
     @asynccontextmanager
     async def query(self):
@@ -54,15 +54,15 @@ class MaintenanceState:
         with self._lock:
             if self._building:
                 raise HTTPException(409, "已有知识库构建正在运行")
-            if self._active_queries:
-                raise HTTPException(409, "有问数任务正在运行，请等待完成后重建")
             self._building = True
-            self._blocked = True
 
-    def finish_build(self, success: bool) -> None:
+    def finish_build(self) -> None:
         with self._lock:
             self._building = False
-            self._blocked = not success
+
+    def set_available(self, available: bool) -> None:
+        with self._lock:
+            self._blocked = not available
 
 
 maintenance = MaintenanceState()

@@ -12,11 +12,20 @@ export type ProgressEvent = {
 
 export type ResultEvent = {
   type: "result";
+  history_id?: string;
   data: unknown;
   // 结果超过后端行数上限被截断时为 true，旧版后端不返回该字段
   truncated?: boolean;
   // 实际执行的 SQL
   sql?: string;
+  result_context?: ResultContext;
+};
+
+export type ResultContext = {
+  metrics: Array<{ name: string; definition: string; formula?: string; grain?: string }>;
+  date_filters: string[];
+  department?: string;
+  knowledge_version?: string;
 };
 
 export type ErrorEvent = {
@@ -60,6 +69,7 @@ export type ChatMessage = {
   response?: QueryResponse;
   steps?: StepState[];
   result?: unknown;
+  resultContext?: ResultContext;
   truncated?: boolean;
   sql?: string;
   // 回答对应的用户问题，用于导出文件名
@@ -80,6 +90,7 @@ export type RunSummary = {
   activeStep?: string;
   error?: string;
   result?: unknown;
+  resultContext?: ResultContext;
   sql?: string;
 };
 
@@ -99,4 +110,5 @@ export type QueryHistoryItem = QueryHistorySummary & {
   // 旧记录没有保存 SQL，值为 null
   sql: string | null;
   response?: QueryResponse | null;
+  result_context?: ResultContext | null;
 };

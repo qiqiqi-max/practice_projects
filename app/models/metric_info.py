@@ -26,3 +26,4 @@ class MetricInfoMySQL(Base):
         JSON, comment="关联字段"
     )
     alias: Mapped[dict | list | None] = mapped_column(JSON, comment="指标别名")
+    calculation: Mapped[dict | None] = mapped_column(JSON, comment="指标计算与粒度")

@@ -12,10 +12,36 @@ export type SchemaColumn = { name: string; type: string; nullable: boolean; prim
 export type SchemaTable = { name: string; columns: SchemaColumn[] };
 export type MetadataColumn = { name: string; role: "primary_key" | "foreign_key" | "measure" | "dimension"; description: string; alias: string[]; sync: boolean };
 export type MetadataTable = { name: string; role: "fact" | "dim"; description: string; columns: MetadataColumn[] };
-export type MetadataMetric = { name: string; description: string; relevant_columns: string[]; alias: string[] };
-export type Metadata = { revision: string; built_revision: string | null; dirty: boolean; tables: MetadataTable[]; metrics: MetadataMetric[] };
+export type MetricCalculation = {
+  operation: "sum" | "count_distinct" | "sum_per_distinct";
+  grain: string;
+  decimal_places?: number | null;
+};
+
+export type MetadataMetric = {
+  name: string;
+  description: string;
+  relevant_columns: string[];
+  alias: string[];
+  calculation?: MetricCalculation | null;
+};
+export type Metadata = { revision: string; built_revision: string | null; active_version: string; dirty: boolean; tables: MetadataTable[]; metrics: MetadataMetric[] };
 export type MetadataInput = Pick<Metadata, "revision" | "tables" | "metrics">;
 export type Build = { id: string; status: "queued" | "running" | "done" | "error" | "interrupted"; stage: string; completed_stages: number; total_stages: number; created_at: string; updated_at: string; error: string | null; revision: string };
-export type Overview = { mode: "local"; demo_mode: boolean; maintenance: { building: boolean; blocked: boolean; active_queries: number }; counts: { tables: number; columns: number; metrics: number; queries: number }; query_status: Record<string, number>; services: { name: string; status: "ready" | "error" | "unconfigured"; message: string }[]; knowledge: { revision: string; built_revision: string | null; dirty: boolean }; restart_required: boolean };
+export type KnowledgeRelease = {
+  id: string;
+  revision: string;
+  ready_at: string;
+  counts: { tables: number; columns: number; metrics: number; column_vectors: number; metric_vectors: number; values: number };
+};
+export type ReleaseStatus = {
+  active_version: string;
+  previous_version: string | null;
+  legacy_available: boolean;
+  epoch: number;
+  available: boolean;
+  versions: KnowledgeRelease[];
+};
+export type Overview = { mode: "local"; demo_mode: boolean; maintenance: { building: boolean; blocked: boolean; active_queries: number }; counts: { tables: number; columns: number; metrics: number; queries: number }; query_status: Record<string, number>; services: { name: string; status: "ready" | "error" | "unconfigured"; message: string }[]; knowledge: Pick<Metadata, "revision" | "built_revision" | "active_version" | "dirty">; restart_required: boolean };
 export type QueryPage = { items: QueryHistorySummary[]; total: number; page: number; page_size: number };
 export type AuditEntry = { id: string; at: string; action: string; status: string; message: string };

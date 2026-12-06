@@ -38,7 +38,8 @@ CREATE TABLE metric_info
     name             VARCHAR(128) COMMENT '指标名称',
     description      TEXT COMMENT '指标描述',
     relevant_columns JSON COMMENT '关联的列',
-    alias            JSON COMMENT '指标别名'
+    alias            JSON COMMENT '指标别名',
+    calculation      JSON COMMENT '指标计算与粒度'
 );
 
 

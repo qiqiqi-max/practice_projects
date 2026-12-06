@@ -17,17 +17,26 @@ from app.clients.mysql_client_manager import (
     meta_mysql_client_manager,
 )
 from app.clients.qdrant_client_manager import qdrant_client_manager
+from app.core.knowledge_lock import hold_knowledge_lock
 from app.repositories.es.value_es_repository import ValueESRepository
 from app.repositories.mysql.dw.dw_mysql_repository import DWMySQLRepository
 from app.repositories.mysql.meta.meta_mysql_repository import MetaMySQLRepository
+from app.repositories.mysql.meta.schema import ensure_metric_columns
 from app.repositories.qdrant.column_qdrant_repository import ColumnQdrantRepository
 from app.repositories.qdrant.metric_qdrant_repository import MetricQdrantRepository
+from app.services.admin_runtime import knowledge_service
 from app.services.meta_knowledge_service import MetaKnowledgeService
 
 
 async def build(config_path: Path):
     """初始化依赖并执行一次元数据知识构建"""
+    with hold_knowledge_lock(knowledge_service.state_dir):
+        if knowledge_service.legacy_is_sealed():
+            raise RuntimeError("初始知识库已纳入版本管理，请在后台构建和发布候选版本")
+        await _build_legacy(config_path)
 
+
+async def _build_legacy(config_path: Path):
     # 初始化元数据MySQL客户端
     meta_mysql_client_manager.init()
     # 初始化数据仓库MySQL客户端
@@ -38,6 +47,9 @@ async def build(config_path: Path):
     embedding_client_manager.init()
     # 初始化Elasticsearch客户端
     es_client_manager.init()
+
+    async with meta_mysql_client_manager.engine.begin() as connection:
+        await connection.run_sync(ensure_metric_columns)
 
     async with (
         meta_mysql_client_manager.session_factory() as meta_session,

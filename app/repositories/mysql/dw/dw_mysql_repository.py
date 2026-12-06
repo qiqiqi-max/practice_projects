@@ -9,7 +9,7 @@ SQL 生成闭环中的数据库环境读取 SQL 校验和最终查询执行也�
 
 import re
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlglot import exp, parse
 from sqlglot.errors import ParseError
@@ -38,6 +38,42 @@ class DWMySQLRepository:
                 "data_type"
             ]
         return schema
+
+    async def get_join_schema(
+        self,
+    ) -> tuple[
+        dict[str, list[tuple[str, ...]]], dict[tuple[str, str], tuple[str, str | None]]
+    ]:
+        """Read physical unique keys and comparison types from the current schema."""
+        result = await self.session.execute(
+            text(
+                "SELECT TABLE_NAME AS table_name, INDEX_NAME AS index_name, COLUMN_NAME AS column_name, "
+                "SEQ_IN_INDEX AS key_position, NULL AS column_type, NULL AS collation_name "
+                "FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND NON_UNIQUE = 0 "
+                "UNION ALL SELECT TABLE_NAME, NULL, COLUMN_NAME, NULL, COLUMN_TYPE, COLLATION_NAME "
+                "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+                "ORDER BY table_name, index_name, key_position"
+            )
+        )
+        indexes: dict[tuple[str, str], list[str | None]] = {}
+        types = {}
+        for row in result.mappings():
+            if row["index_name"] is None:
+                types[(row["table_name"].casefold(), row["column_name"].casefold())] = (
+                    row["column_type"].casefold(),
+                    row["collation_name"],
+                )
+                continue
+            indexes.setdefault(
+                (row["table_name"].casefold(), row["index_name"]), []
+            ).append(row["column_name"])
+        keys: dict[str, list[tuple[str, ...]]] = {}
+        for (table, _), columns in indexes.items():
+            if columns and None not in columns:
+                keys.setdefault(table, []).append(
+                    tuple(column.casefold() for column in columns)
+                )
+        return keys, types
 
     def __init__(self, session: AsyncSession):
         self.session = session
@@ -162,3 +198,50 @@ class DWMySQLRepository:
         result = await self.session.execute(text(statement.sql(dialect="mysql")))
         rows = [dict(row) for row in result.mappings().fetchall()]
         return rows[:max_rows], len(rows) > max_rows
+
+    async def run_regional_metrics(
+        self,
+        projections: dict[str, str],
+        *,
+        region_ids: tuple[str, ...],
+        start_date_id: int,
+        end_date_id: int,
+    ) -> tuple[list[dict], bool, str]:
+        """Execute only the pilot's approved regional aggregation with bound scope."""
+        if not region_ids:
+            raise ValueError("当前账号没有授权大区")
+        names = {"GMV", "订单数"}
+        if not projections or not projections.keys() <= names:
+            raise ValueError("当前试点指标不受支持")
+        metric_columns = ", ".join(
+            f"{formula} AS `{name}`" for name, formula in projections.items()
+        )
+        sql = (
+            f"SELECT /*+ MAX_EXECUTION_TIME({self.MAX_EXECUTION_TIME_MS}) */ "
+            f"r.region_name AS `大区`, {metric_columns}, "
+            "MAX(r.name_count) AS __region_name_count\n"
+            "FROM fact_order f JOIN (\n"
+            "  SELECT region_id, MIN(region_name) AS region_name, COUNT(DISTINCT region_name) AS name_count\n"
+            "  FROM dim_region WHERE region_id IN :authorized_region_ids GROUP BY region_id\n"
+            ") r ON f.region_id = r.region_id\n"
+            "WHERE f.region_id IN :authorized_region_ids\n"
+            "  AND f.date_id >= :start_date_id AND f.date_id < :end_date_id\n"
+            "GROUP BY r.region_name ORDER BY r.region_name\n"
+            f"LIMIT {self.MAX_RESULT_ROWS + 1}"
+        )
+        statement = text(sql).bindparams(
+            bindparam("authorized_region_ids", expanding=True)
+        )
+        result = await self.session.execute(
+            statement,
+            {
+                "authorized_region_ids": region_ids,
+                "start_date_id": start_date_id,
+                "end_date_id": end_date_id,
+            },
+        )
+        rows = [dict(row) for row in result.mappings().fetchall()]
+        for row in rows:
+            if row.pop("__region_name_count") != 1:
+                raise ValueError("授权地区的名称映射不一致")
+        return rows[: self.MAX_RESULT_ROWS], len(rows) > self.MAX_RESULT_ROWS, sql

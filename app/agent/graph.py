@@ -11,6 +11,7 @@ import asyncio
 
 from langgraph.constants import END, START
 from langgraph.graph import StateGraph
+from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
 from app.agent.nodes.add_extra_context import add_extra_context
@@ -22,6 +23,7 @@ from app.agent.nodes.filter_metric import filter_metric
 from app.agent.nodes.filter_table import filter_table
 from app.agent.nodes.generate_sql import generate_sql
 from app.agent.nodes.merge_retrieved_info import merge_retrieved_info
+from app.agent.nodes.prepare_recall import prepare_recall
 from app.agent.nodes.recall_column import recall_column
 from app.agent.nodes.recall_metric import recall_metric
 from app.agent.nodes.recall_value import recall_value
@@ -56,21 +58,36 @@ def route_after_validation(state: DataAgentState) -> str:
 # StateGraph 声明整张图使用的状态结构和运行时上下文结构
 graph_builder = StateGraph(state_schema=DataAgentState, context_schema=DataAgentContext)
 
-# 注册节点：每个节点负责问数链路中的一个清晰步骤
-graph_builder.add_node("assess_query", assess_query)
-graph_builder.add_node("extract_keywords", extract_keywords)
-graph_builder.add_node("recall_column", recall_column)
-graph_builder.add_node("recall_value", recall_value)
-graph_builder.add_node("recall_metric", recall_metric)
-graph_builder.add_node("merge_retrieved_info", merge_retrieved_info)
-graph_builder.add_node("filter_metric", filter_metric)
-graph_builder.add_node("filter_table", filter_table)
-graph_builder.add_node("add_extra_context", add_extra_context)
-graph_builder.add_node("generate_sql", generate_sql)
-graph_builder.add_node("validate_sql", validate_sql)
-graph_builder.add_node("correct_sql", correct_sql)
-graph_builder.add_node("fail_sql", fail_sql)
-graph_builder.add_node("run_sql", run_sql)
+
+def _timed(node):
+    async def run(state: DataAgentState, runtime: Runtime[DataAgentContext]):
+        metrics = runtime.context.get("query_metrics")
+        if metrics is None:
+            return await node(state, runtime)
+        with metrics.phase(node.__name__):
+            return await node(state, runtime)
+
+    return run
+
+
+for node in (
+    assess_query,
+    extract_keywords,
+    prepare_recall,
+    recall_column,
+    recall_value,
+    recall_metric,
+    merge_retrieved_info,
+    filter_metric,
+    filter_table,
+    add_extra_context,
+    generate_sql,
+    validate_sql,
+    correct_sql,
+    fail_sql,
+    run_sql,
+):
+    graph_builder.add_node(node.__name__, _timed(node))
 
 # 从用户问题开始，先抽取关键词作为后续检索的基础
 graph_builder.add_edge(START, "assess_query")
@@ -83,9 +100,10 @@ graph_builder.add_conditional_edges(
 )
 
 # 关键词抽取后并行进入三类召回，分别面向字段 字段值和业务指标
-graph_builder.add_edge("extract_keywords", "recall_column")
-graph_builder.add_edge("extract_keywords", "recall_value")
-graph_builder.add_edge("extract_keywords", "recall_metric")
+graph_builder.add_edge("extract_keywords", "prepare_recall")
+graph_builder.add_edge("prepare_recall", "recall_column")
+graph_builder.add_edge("prepare_recall", "recall_value")
+graph_builder.add_edge("prepare_recall", "recall_metric")
 
 # 三路召回都完成后，再进入统一的信息合并节点
 graph_builder.add_edge("recall_column", "merge_retrieved_info")

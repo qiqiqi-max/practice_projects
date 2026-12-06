@@ -165,12 +165,27 @@ tables:
 
 metrics:
   - name: GMV
-    description: 全称Gross Merchandise Value，表示所有订单的成交金额总和。
+    description: 汇总范围内订单成交金额，结果保留两位小数。
     relevant_columns:
       - fact_order.order_amount
-    alias: [成交总额, 订单总额]
+    alias: [销售额, 销售总额, 成交额, 成交总额, 订单总额]
+    calculation: {operation: sum, grain: 订单, decimal_places: 2}
   - name: AOV
-    description: 全称Average Order Value，表示所有订单的成交金额平均值。
+    description: 订单成交金额总和除以去重订单数，保留两位小数。没有订单时返回空值。
+    relevant_columns:
+      - fact_order.order_amount
+      - fact_order.order_id
+    alias: [客单价, 平均订单金额]
+    calculation: {operation: sum_per_distinct, grain: 订单, decimal_places: 2}
+  - name: 订单数
+    description: 统计范围内不同订单编号的个数。
+    relevant_columns:
+      - fact_order.order_id
+    alias: [订单量, 单量, 成交单数]
+    calculation: {operation: count_distinct, grain: 订单}
+  - name: 销量
+    description: 汇总范围内的订单商品件数。
     relevant_columns:
       - fact_order.order_quantity
-    alias: [平均单价, 平均订单金额]
+    alias: [件数, 购买数量, 总件数]
+    calculation: {operation: sum, grain: 订单}

@@ -15,6 +15,7 @@ from app.agent.keyword_utils import dedupe_preserve_order
 from app.agent.llm import llm
 from app.agent.state import DataAgentState
 from app.core.log import logger
+from app.core.query_metrics import measure_phase
 from app.entities.value_info import ValueInfo
 from app.prompt.prompt_loader import load_prompt
 
@@ -33,31 +34,37 @@ async def recall_value(state: DataAgentState, runtime: Runtime[DataAgentContext]
         # 字段取值更关注真实文本命中，因此这里走 Elasticsearch，而不是向量检索
         value_es_repository = runtime.context["value_es_repository"]
 
-        # 用 LLM 把用户问法扩展成“可能出现在字段值里的词”
-        # 例如“华北地区”可以补充出“华北”，避免 SQL 条件值和真实存储值不一致
-        prompt = PromptTemplate(
-            template=load_prompt("extend_keywords_for_value_recall"),
-            input_variables=["query"],
-        )
-        # 字段值扩展 prompt 要求只输出 JSON 数组，解析后 result 就是 list[str]
-        output_parser = JsonOutputParser()
-        # LCEL 管道：填充提示词 -> 调用模型 -> 解析 JSON
-        chain = prompt | llm | output_parser
+        metrics = runtime.context.get("query_metrics")
+        prepared = state.get("prepared_recall")
+        if prepared is not None and prepared["value_keywords"] is not None:
+            keywords = prepared["value_keywords"]
+        else:
+            # 用 LLM 把用户问法扩展成“可能出现在字段值里的词”
+            # 例如“华北地区”可以补充出“华北”，避免 SQL 条件值和真实存储值不一致
+            prompt = PromptTemplate(
+                template=load_prompt("extend_keywords_for_value_recall"),
+                input_variables=["query"],
+            )
+            # 字段值扩展 prompt 要求只输出 JSON 数组，解析后 result 就是 list[str]
+            output_parser = JsonOutputParser()
+            # LCEL 管道：填充提示词 -> 调用模型 -> 解析 JSON
+            chain = prompt | llm | output_parser
 
-        result = await chain.ainvoke({"query": query})
+            with measure_phase(metrics, "recall.value.expand"):
+                result = await chain.ainvoke({"query": query})
 
-        # 通用关键词和字段值扩展词一起检索 ES，并保持稳定顺序
-        keywords = dedupe_preserve_order([*keywords, *result])
-
+            # 通用关键词和字段值扩展词一起检索 ES，并保持稳定顺序
+            keywords = dedupe_preserve_order([*keywords, *result])
         # 用 ValueInfo.id 去重，避免多个关键词命中同一条字段值记录
         value_infos_map: dict[str, ValueInfo] = {}
-        for keyword in keywords:
-            current_value_infos: list[ValueInfo] = await value_es_repository.search(
-                keyword
-            )
-            for current_value_info in current_value_infos:
-                if current_value_info.id not in value_infos_map:
-                    value_infos_map[current_value_info.id] = current_value_info
+        with measure_phase(metrics, "recall.value.search"):
+            for keyword in keywords:
+                current_value_infos: list[ValueInfo] = await value_es_repository.search(
+                    keyword
+                )
+                for current_value_info in current_value_infos:
+                    if current_value_info.id not in value_infos_map:
+                        value_infos_map[current_value_info.id] = current_value_info
 
         # 写回 state 的是去重后的字段值实体，后续合并节点再决定如何组织上下文
         retrieved_value_infos: list[ValueInfo] = list(value_infos_map.values())

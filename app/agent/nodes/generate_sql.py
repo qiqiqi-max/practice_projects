@@ -12,6 +12,7 @@ from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
 from app.agent.llm import llm
+from app.agent.query_assessment import confirmed_plan
 from app.agent.sql_utils import clean_llm_sql
 from app.agent.state import DataAgentState
 from app.core.log import logger
@@ -64,7 +65,9 @@ async def generate_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]
                 "db_info": yaml.dump(db_info, allow_unicode=True, sort_keys=False),
                 "query": query,
                 "confirmed_plan": yaml.dump(
-                    assessment, allow_unicode=True, sort_keys=False
+                    confirmed_plan(assessment, state["query_catalog"]),
+                    allow_unicode=True,
+                    sort_keys=False,
                 ),
             }
         )

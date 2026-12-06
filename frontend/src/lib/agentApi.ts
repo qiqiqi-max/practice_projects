@@ -3,6 +3,7 @@
  * 封装后端 /api/query SSE 流式接口请求与事件解析逻辑
  */
 import type { AgentEvent, QueryHistoryItem, QueryHistorySummary } from "../types/agent";
+import { requestWithSession } from "./authApi";
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") ?? "";
 
@@ -22,7 +23,7 @@ export async function streamQuery(query: string, options: QueryOptions) {
   const timeoutId = window.setTimeout(() => timeoutController.abort(), timeout);
 
   try {
-  const response = await fetch(`${API_BASE_URL}/api/query`, {
+  const response = await requestWithSession(`${API_BASE_URL}/api/query`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -73,7 +74,7 @@ export async function streamQuery(query: string, options: QueryOptions) {
 
 
 export async function fetchQueryHistory(limit = 20): Promise<QueryHistorySummary[]> {
-  const response = await fetch(`${API_BASE_URL}/api/query/history?limit=${limit}`, {
+  const response = await requestWithSession(`${API_BASE_URL}/api/query/history?limit=${limit}`, {
     headers: {
       Accept: "application/json",
     },
@@ -89,7 +90,7 @@ export async function fetchQueryHistory(limit = 20): Promise<QueryHistorySummary
 
 export async function fetchQueryHistoryDetail(historyId: string, signal?: AbortSignal): Promise<QueryHistoryItem> {
   const timeout = AbortSignal.timeout(10_000);
-  const response = await fetch(`${API_BASE_URL}/api/query/history/${encodeURIComponent(historyId)}`, {
+  const response = await requestWithSession(`${API_BASE_URL}/api/query/history/${encodeURIComponent(historyId)}`, {
     headers: { Accept: "application/json" },
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
@@ -102,7 +103,7 @@ export async function fetchQueryHistoryDetail(historyId: string, signal?: AbortS
 }
 
 export async function deleteQueryHistory(historyId: string): Promise<void> {
-  const response = await fetch(`${API_BASE_URL}/api/query/history/${historyId}`, {
+  const response = await requestWithSession(`${API_BASE_URL}/api/query/history/${encodeURIComponent(historyId)}`, {
     method: "DELETE",
   });
   if (!response.ok) {

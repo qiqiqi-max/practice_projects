@@ -12,5 +12,7 @@ knowledge_service = AdminKnowledgeService(
 )
 audit = AdminAudit(state_dir / "audit.json")
 knowledge_service.on_complete = lambda build: audit.record(
-    "knowledge.build.finished", build["status"], build["error"] or "知识库重建完成。"
+    "knowledge.build.finished",
+    build["status"],
+    build["error"] or "候选知识库已通过校验。",
 )

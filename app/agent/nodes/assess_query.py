@@ -1,6 +1,7 @@
 """Check answerability against complete verified metadata before any SQL work."""
 
 import json
+from contextlib import nullcontext
 from datetime import date
 
 from langchain_core.exceptions import OutputParserException
@@ -25,8 +26,13 @@ async def assess_query(state: DataAgentState, runtime: Runtime[DataAgentContext]
     step = "检查问题与数据"
     writer({"type": "progress", "step": step, "status": "running"})
     try:
-        raw_catalog = await runtime.context["meta_mysql_repository"].get_query_catalog()
-        schema = await runtime.context["dw_mysql_repository"].get_schema_columns()
+        metrics = runtime.context.get("query_metrics")
+        with metrics.phase("catalog_read") if metrics else nullcontext():
+            raw_catalog = await runtime.context[
+                "meta_mysql_repository"
+            ].get_query_catalog()
+        with metrics.phase("schema_read") if metrics else nullcontext():
+            schema = await runtime.context["dw_mysql_repository"].get_schema_columns()
         catalog = verified_catalog(raw_catalog, schema)
         today = date.today()
         date_info = {

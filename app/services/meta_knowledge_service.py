@@ -20,6 +20,7 @@ from sqlalchemy import delete
 
 from app.clients.embedding_client import EmbeddingClient
 from app.conf.meta_config import ColumnConfig, MetaConfig, MetricConfig, TableConfig
+from app.conf.metric_calculation import MetricCalculation
 from app.core.log import logger
 from app.entities.column_info import ColumnInfo
 from app.entities.column_metric import ColumnMetric
@@ -33,6 +34,9 @@ from app.models.table_info import TableInfoMySQL
 from app.repositories.es.value_es_repository import ValueESRepository
 from app.repositories.mysql.dw.dw_mysql_repository import DWMySQLRepository
 from app.repositories.mysql.meta.meta_mysql_repository import MetaMySQLRepository
+from app.repositories.mysql.meta.versioned_meta_repository import (
+    VersionedMetaRepository,
+)
 from app.repositories.qdrant.column_qdrant_repository import ColumnQdrantRepository
 from app.repositories.qdrant.metric_qdrant_repository import MetricQdrantRepository
 
@@ -64,10 +68,9 @@ class MetaKnowledgeService:
         # 指标向量集合和字段向量集合分开管理，便于后续按对象类型独立召回
         self.metric_qdrant_repository: MetricQdrantRepository = metric_qdrant_repository
 
-    async def _save_tables_to_meta_db(
-        self, meta_config: MetaConfig, *, full_replace: bool = False
-    ) -> list[ColumnInfo]:
-        """把配置里的表字段信息补齐后写入 Meta MySQL"""
+    async def _collect_table_infos(
+        self, meta_config: MetaConfig
+    ) -> tuple[list[TableInfo], list[ColumnInfo]]:
         table_infos: list[TableInfo] = []
         column_infos: list[ColumnInfo] = []
 
@@ -103,6 +106,13 @@ class MetaKnowledgeService:
                 )
                 column_infos.append(column_info)
 
+        return table_infos, column_infos
+
+    async def _save_tables_to_meta_db(
+        self, meta_config: MetaConfig, *, full_replace: bool = False
+    ) -> list[ColumnInfo]:
+        """把配置里的表字段信息补齐后写入 Meta MySQL"""
+        table_infos, column_infos = await self._collect_table_infos(meta_config)
         table_ids = [table.name for table in meta_config.tables]
         column_ids = [column_info.id for column_info in column_infos]
         async with self.meta_mysql_repository.session.begin():
@@ -191,6 +201,7 @@ class MetaKnowledgeService:
         payloads = [point["payload"] for point in points]
 
         await self.column_qdrant_repository.upsert(ids, embeddings, payloads)
+        return len(set(ids))
 
     async def _save_value_info_to_es(
         self,
@@ -232,13 +243,11 @@ class MetaKnowledgeService:
                 value_infos.extend(current_values_infos)
 
         await self.value_es_repository.index(value_infos)
+        return len({item.id for item in value_infos})
 
-    async def _save_metrics_to_meta_db(
-        self, meta_config: MetaConfig
-    ) -> list[MetricInfo]:
-        """把配置里的指标信息和字段依赖关系写入 Meta MySQL"""
+    @staticmethod
+    def _collect_metric_infos(meta_config: MetaConfig) -> list[MetricInfo]:
         metric_infos: list[MetricInfo] = []
-        column_metrics: list[ColumnMetric] = []
 
         for metric in meta_config.metrics:
             # MetricInfo 表达指标本身，当前直接用指标名作为稳定业务 id
@@ -248,12 +257,21 @@ class MetaKnowledgeService:
                 description=metric.description,
                 relevant_columns=metric.relevant_columns,
                 alias=metric.alias,
+                calculation=metric.calculation,
             )
             metric_infos.append(metric_info)
-            for column in metric.relevant_columns:
-                # ColumnMetric 单独表达“某个指标依赖某个字段”这层关系
-                column_metric = ColumnMetric(column_id=column, metric_id=metric.name)
-                column_metrics.append(column_metric)
+        return metric_infos
+
+    async def _save_metrics_to_meta_db(
+        self, meta_config: MetaConfig
+    ) -> list[MetricInfo]:
+        """把配置里的指标信息和字段依赖关系写入 Meta MySQL"""
+        metric_infos = self._collect_metric_infos(meta_config)
+        column_metrics = [
+            ColumnMetric(column_id=column, metric_id=metric.id)
+            for metric in metric_infos
+            for column in metric.relevant_columns
+        ]
 
         # 指标本身和字段关系要放在同一笔事务里，避免只写入其中一部分
         metric_ids = [metric_info.id for metric_info in metric_infos]
@@ -330,6 +348,7 @@ class MetaKnowledgeService:
         payloads = [point["payload"] for point in points]
 
         await self.metric_qdrant_repository.upsert(ids, embeddings, payloads)
+        return len(set(ids))
 
     async def build(
         self,
@@ -340,6 +359,8 @@ class MetaKnowledgeService:
     ):
         """读取配置并依次构建 Meta MySQL Qdrant 和 ES 中的元数据索引"""
         if full_replace:
+            repository = self.meta_mysql_repository
+            versioned = isinstance(repository, VersionedMetaRepository)
             # 每张真实表和全部字段均在任何写操作之前校验。
             from app.api.schemas.admin_knowledge_schema import MetadataUpdate
 
@@ -379,28 +400,50 @@ class MetaKnowledgeService:
 
             def completed(stage: str, count: int):
                 if progress is not None:
-                    progress(stage, count, 6)
+                    progress(stage, count, 7 if versioned else 6)
 
             completed("真实表结构校验完成", 1)
-            column_infos = await self._save_tables_to_meta_db(
-                meta_config, full_replace=True
-            )
-            completed("表与字段入库完成", 2)
-            await self._save_column_info_to_qdrant(column_infos)
+            if versioned:
+                table_infos, column_infos = await self._collect_table_infos(meta_config)
+                completed("表与字段准备完成", 2)
+            else:
+                column_infos = await self._save_tables_to_meta_db(
+                    meta_config, full_replace=True
+                )
+                completed("表与字段入库完成", 2)
+            column_vectors = await self._save_column_info_to_qdrant(column_infos)
             completed("字段向量索引完成", 3)
-            await self._save_value_info_to_es(
+            value_count = await self._save_value_info_to_es(
                 meta_config, column_infos, full_replace=True
             )
             completed("字段取值索引完成", 4)
-            metric_infos = await self._save_metrics_to_meta_db(meta_config)
+            if versioned:
+                metric_infos = self._collect_metric_infos(meta_config)
+                await repository.save_catalog(table_infos, column_infos, metric_infos)
+            else:
+                metric_infos = await self._save_metrics_to_meta_db(meta_config)
             completed("指标与关联入库完成", 5)
-            await self._save_metrics_to_qdrant(metric_infos)
+            metric_vectors = await self._save_metrics_to_qdrant(metric_infos)
             completed("指标向量索引完成", 6)
-            return
+            return {
+                "tables": len(meta_config.tables),
+                "columns": len(column_infos),
+                "metrics": len(metric_infos),
+                "column_vectors": column_vectors,
+                "metric_vectors": metric_vectors,
+                "values": value_count,
+            }
 
         context = OmegaConf.load(config_path)
         schema = OmegaConf.structured(MetaConfig)
         meta_config: MetaConfig = OmegaConf.to_object(OmegaConf.merge(schema, context))
+        for metric in meta_config.metrics or []:
+            if metric.calculation is not None:
+                if not metric.description.strip():
+                    raise ValueError(f"指标 {metric.name} 缺少业务说明")
+                calc = MetricCalculation.model_validate(metric.calculation)
+                calc.formula(metric.relevant_columns)
+                metric.calculation = calc.model_dump()
 
         # 根据配置文件判断后续要进入哪条构建链路
         if meta_config.tables:

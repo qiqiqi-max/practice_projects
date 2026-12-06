@@ -48,6 +48,7 @@ class MetricConfig:
     description: str
     relevant_columns: list[str]
     alias: list[str]
+    calculation: dict | None = None
 
 
 @dataclass

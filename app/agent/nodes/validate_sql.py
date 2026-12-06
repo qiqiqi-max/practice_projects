@@ -5,10 +5,12 @@ SQL 校验节点
 校验结果不在这里决定流程走向，而是通过 state["error"] 交给 graph.py 的条件边判断
 """
 
+import re
+
 from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
-from app.agent.query_assessment import check_sql_context
+from app.agent.query_assessment import check_sql_context, confirmed_plan
 from app.agent.state import DataAgentState
 from app.conf.app_config import app_config
 from app.core.log import logger
@@ -31,11 +33,26 @@ async def validate_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]
 
         try:
             if assessment := state.get("assessment"):
+                plan = confirmed_plan(assessment, state["query_catalog"])
+                formulas = {
+                    metric["name"]: metric["formula"]
+                    for metric in plan["metrics"]
+                    if "formula" in metric
+                }
+                unique_keys = column_types = None
+                if formulas and re.search(r"\b(?:join|straight_join)\b", sql, re.I):
+                    (
+                        unique_keys,
+                        column_types,
+                    ) = await dw_mysql_repository.get_join_schema()
                 check_sql_context(
                     sql,
                     state["table_infos"],
                     required_columns=assessment["required_columns"],
                     database=app_config.db_dw.database,
+                    metric_formulas=formulas,
+                    unique_keys=unique_keys,
+                    column_types=column_types,
                 )
             # validate 内部使用 explain <sql>，只关心数据库能否成功解析这条 SQL
             await dw_mysql_repository.validate(sql)

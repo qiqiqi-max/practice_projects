@@ -94,6 +94,27 @@ def test_async_stop_token_truncates_content():
     assert result.content == "SELECT 1;\n"
 
 
+def test_model_preserves_provider_reported_token_usage():
+    model = _make_llm(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "回答"}}],
+                "usage": {
+                    "prompt_tokens": 19,
+                    "completion_tokens": 3,
+                    "total_tokens": 22,
+                },
+            },
+        )
+    )
+    assert asyncio.run(model.ainvoke("问题")).usage_metadata == {
+        "input_tokens": 19,
+        "output_tokens": 3,
+        "total_tokens": 22,
+    }
+
+
 def test_async_http_error_raises():
     llm = _make_llm(lambda request: httpx.Response(502, text="bad gateway"))
 

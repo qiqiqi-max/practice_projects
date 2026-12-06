@@ -4,9 +4,12 @@ import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlglot import exp, parse
+from sqlglot import exp, parse, parse_one
 from sqlglot.optimizer.qualify import qualify
-from sqlglot.optimizer.scope import traverse_scope
+from sqlglot.optimizer.scope import Scope, build_scope, traverse_scope
+
+from app.agent.join_grain import ColumnTypes, UniqueKeys, preserves_grain
+from app.conf.metric_calculation import MetricCalculation
 
 
 class MetricUse(BaseModel):
@@ -354,7 +357,7 @@ def validate_assessment(
             dependencies = metric.get("relevant_columns") or []
             if (
                 not definition.strip()
-                or not _has_calculation(definition)
+                or not (metric.get("calculation") or _has_calculation(definition))
                 or not dependencies
             ):
                 return _clarify(
@@ -449,6 +452,46 @@ def validate_assessment(
             return _clarify(
                 name, "undefined_metric", "没有经过确认的指标定义，不能自行假定计算方法"
             )
+    governed_aliases: dict[str, list[dict]] = {}
+    for metric in configured.values():
+        if metric.get("calculation"):
+            for label in (metric["name"], *metric.get("alias", [])):
+                governed_aliases.setdefault(_normalize(label), []).append(metric)
+    if governed_aliases:
+        names = sorted(governed_aliases, key=len, reverse=True)
+        patterns = [
+            r"(?<![a-z0-9_])" + re.escape(name) + r"(?![a-z0-9_])"
+            if name.isascii()
+            else re.escape(name)
+            for name in names
+        ]
+        for match in re.finditer("|".join(patterns), _normalize(text)):
+            name = match.group()
+            if _raw_field_request(name, assessment, columns, user_statements):
+                continue
+            candidates = governed_aliases[name]
+            accepted = [
+                usage
+                for usage in assessment.metrics
+                if any(
+                    usage.metric_id == metric["id"]
+                    or (
+                        usage.source == "user_explicit"
+                        and _normalize(usage.name)
+                        in {
+                            _normalize(metric["name"]),
+                            *map(_normalize, metric.get("alias", [])),
+                        }
+                    )
+                    for metric in candidates
+                )
+            ]
+            if not accepted:
+                return _clarify(
+                    candidates[0]["name"],
+                    "ambiguous_query",
+                    "本次查询尚未确认所用指标口径",
+                )
     return assessment.model_copy(
         update={
             "required_columns": list(dict.fromkeys(required)),
@@ -464,11 +507,111 @@ def validate_assessment(
     )
 
 
+def confirmed_plan(assessment: dict, catalog: dict) -> dict:
+    configured = {metric["id"]: metric for metric in catalog["metrics"]}
+    metrics = []
+    for usage in assessment["metrics"]:
+        metric = (
+            configured.get(usage["metric_id"])
+            if usage["source"] == "configured"
+            else None
+        )
+        calculation = metric.get("calculation") if metric else None
+        if calculation:
+            calc = MetricCalculation.model_validate(calculation)
+            usage = {
+                **usage,
+                "formula": calc.formula(metric["relevant_columns"]),
+                "grain": calc.grain,
+            }
+        metrics.append(usage)
+    return {**assessment, "metrics": metrics}
+
+
+def _returned_expressions(
+    scope: Scope, unique_keys: UniqueKeys, column_types: ColumnTypes
+) -> list[tuple[str, bool] | None]:
+    """Trace returned aggregates through plain projections and matching set branches."""
+    if scope.union_scopes:
+        left, right = (
+            _returned_expressions(branch, unique_keys, column_types)
+            for branch in scope.union_scopes
+        )
+        return [
+            (a[0], a[1] and b[1]) if a and b and a[0] == b[0] else None
+            for a, b in zip(left, right)
+        ]
+
+    expressions = []
+    if any(
+        join.kind == "CROSS" or (not join.args.get("on") and not join.args.get("using"))
+        for join in scope.expression.args.get("joins") or []
+    ):
+        return [None] * len(scope.expression.selects)
+    for projection in scope.expression.selects:
+        expression = projection.unalias().unnest().copy()
+        if isinstance(expression, exp.Column):
+            source = scope.sources.get(expression.table)
+            if isinstance(source, Scope):
+                names = source.outer_columns or source.expression.named_selects
+                if names.count(expression.name) == 1:
+                    columns = _returned_expressions(source, unique_keys, column_types)
+                    entry = columns[names.index(expression.name)]
+                    expressions.append(
+                        (
+                            entry[0],
+                            entry[1]
+                            and preserves_grain(
+                                scope, expression.table, unique_keys, column_types
+                            ),
+                        )
+                        if entry
+                        else None
+                    )
+                else:
+                    expressions.append(None)
+                continue
+        sum_aliases = {
+            column.table
+            for aggregate in expression.find_all(exp.Sum)
+            for column in aggregate.find_all(exp.Column)
+        }
+        table_aliases = {}
+        for column in expression.find_all(exp.Column):
+            source = scope.sources.get(column.table)
+            if not isinstance(source, exp.Table):
+                break
+            table = source.name.casefold()
+            if table_aliases.setdefault(table, column.table) != column.table:
+                break
+            replacement = exp.column(
+                column.name.casefold(), table=source.name.casefold()
+            )
+            if column is expression:
+                expression = replacement
+            else:
+                column.replace(replacement)
+        else:
+            for parentheses in list(expression.find_all(exp.Paren)):
+                parentheses.replace(parentheses.this)
+            safe = all(
+                preserves_grain(scope, alias, unique_keys, column_types)
+                for alias in sum_aliases
+            )
+            expressions.append((expression.sql(dialect="mysql"), safe))
+            continue
+        expressions.append(None)
+    return expressions
+
+
 def check_sql_context(
     sql: str,
     tables: list[dict],
     required_columns: list[str] | None = None,
     database: str | None = None,
+    metric_formulas: dict[str, str] | None = None,
+    unique_keys: UniqueKeys | None = None,
+    column_types: ColumnTypes | None = None,
 ) -> None:
     """Validate real identifiers and the fields approved as necessary by the check."""
     schema = {
@@ -518,6 +661,36 @@ def check_sql_context(
             name for name in required_columns or [] if name.casefold() not in used
         ]:
             raise ValueError("SQL 未使用已确认的必要字段：" + "、".join(missing))
+        if metric_formulas:
+            expressions = _returned_expressions(
+                build_scope(qualified),
+                unique_keys or {},
+                column_types
+                if column_types is not None
+                else {
+                    (table, column.casefold()): (data_type.casefold(), None)
+                    for table, columns in schema.items()
+                    for column, data_type in columns.items()
+                },
+            )
+            for name, formula in metric_formulas.items():
+                expected = parse_one(formula.casefold(), read="mysql").sql(
+                    dialect="mysql"
+                )
+                matching = [
+                    item[1]
+                    for item in expressions
+                    if item is not None and item[0] == expected
+                ]
+                if not matching:
+                    raise ValueError(
+                        f"SQL 的结果列须按 {name} 的已确认公式计算：{formula}"
+                    )
+                if not all(matching):
+                    raise ValueError(
+                        f"{name} 的关联可能重复计入同一条事实记录。请用唯一键关联，"
+                        "或用 EXISTS、先按关联键去重后再汇总。"
+                    )
     except Exception as exc:
         if isinstance(exc, ValueError):
             raise

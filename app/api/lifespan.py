@@ -6,6 +6,7 @@ FastAPI 应用生命周期管理
 重复初始化。
 """
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -18,13 +19,16 @@ from app.clients.mysql_client_manager import (
 )
 from app.clients.qdrant_client_manager import qdrant_client_manager
 from app.conf.app_config import app_config
+from app.core.knowledge_lock import hold_knowledge_lock
+from app.core.knowledge_version import LEGACY_VERSION
 from app.core.log import logger
-from app.models.query_history import QueryHistoryMySQL
+from app.core.maintenance import maintenance
 from app.repositories.es.value_es_repository import ValueESRepository
-from app.repositories.mysql.meta.query_history_repository import (
-    QueryHistoryRepository,
-    ensure_query_history_columns,
+from app.repositories.mysql.meta.migrations import (
+    check_metadata_schema,
+    upgrade_metadata_schema,
 )
+from app.repositories.mysql.meta.query_history_repository import QueryHistoryRepository
 from app.repositories.qdrant.column_qdrant_repository import ColumnQdrantRepository
 from app.repositories.qdrant.metric_qdrant_repository import MetricQdrantRepository
 from app.services.admin_runtime import knowledge_service
@@ -32,9 +36,20 @@ from app.services.admin_runtime import knowledge_service
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    with hold_knowledge_lock(knowledge_service.state_dir):
+        async with _run_lifespan(app):
+            yield
+
+
+@asynccontextmanager
+async def _run_lifespan(app: FastAPI):
     """管理应用启动和关闭两个阶段的外部资源"""
 
     knowledge_service.recover()
+    version = knowledge_service.active_version()
+    initialize_legacy = (
+        version == LEGACY_VERSION and not knowledge_service.legacy_is_sealed()
+    )
     # 启动阶段：先建立各类外部服务客户端，后续依赖函数会从 manager 中取已初始化对象
     qdrant_client_manager.init()
     if qdrant_client_manager.client is None:
@@ -54,13 +69,13 @@ async def lifespan(app: FastAPI):
     # 演示模式和完整模式都依赖 Meta MySQL 保存查询历史，连接失败时直接给出明确错误
     try:
         async with meta_mysql_client_manager.engine.begin() as connection:
-            await connection.run_sync(
-                QueryHistoryMySQL.__table__.create, checkfirst=True
-            )
-            # 旧表不会被 create 加列，这里补齐后来新增的可空列
-            added = await connection.run_sync(ensure_query_history_columns)
-            if added:
-                logger.info("query_history 已补齐新列：{}", ", ".join(added))
+            if getattr(app.state, "pilot_auth", None):
+                await connection.run_sync(check_metadata_schema)
+            else:
+                added = await connection.run_sync(upgrade_metadata_schema)
+                for table, columns in added.items():
+                    if columns:
+                        logger.info("{} 已补齐新列：{}", table, ", ".join(columns))
 
         async with meta_mysql_client_manager.session_factory() as session:
             await QueryHistoryRepository(session).mark_stale_running()
@@ -75,7 +90,7 @@ async def lifespan(app: FastAPI):
             try:
                 if qdrant_client_manager.client is None:
                     missing.append("本地 Qdrant")
-                else:
+                elif initialize_legacy:
                     await ColumnQdrantRepository(
                         qdrant_client_manager.client
                     ).ensure_collection()
@@ -86,11 +101,12 @@ async def lifespan(app: FastAPI):
                 logger.exception("本地 Qdrant 初始化失败")
                 missing.append(f"本地 Qdrant ({exc})")
 
-            try:
-                await ValueESRepository(es_client_manager.client).ensure_index()
-            except Exception as exc:
-                logger.exception("本地字段值索引初始化失败")
-                missing.append(f"本地字段值索引 ({exc})")
+            if initialize_legacy:
+                try:
+                    await ValueESRepository(es_client_manager.client).ensure_index()
+                except Exception as exc:
+                    logger.exception("本地字段值索引初始化失败")
+                    missing.append(f"本地字段值索引 ({exc})")
 
             try:
                 await embedding_client_manager.health_check()
@@ -103,14 +119,6 @@ async def lifespan(app: FastAPI):
             else:
                 try:
                     await qdrant_client_manager.client.get_collections()
-                    if not await qdrant_client_manager.client.collection_exists(
-                        ColumnQdrantRepository.collection_name
-                    ):
-                        missing.append("Qdrant 字段 collection")
-                    if not await qdrant_client_manager.client.collection_exists(
-                        MetricQdrantRepository.collection_name
-                    ):
-                        missing.append("Qdrant 指标 collection")
                 except Exception:
                     missing.append("Qdrant")
             if es_client_manager.client is None:
@@ -119,10 +127,6 @@ async def lifespan(app: FastAPI):
                 try:
                     if not await es_client_manager.client.ping():
                         missing.append("Elasticsearch")
-                    elif not await es_client_manager.client.indices.exists(
-                        index=ValueESRepository.index_name
-                    ):
-                        missing.append("Elasticsearch value_index")
                 except Exception:
                     missing.append("Elasticsearch")
             if embedding_client_manager.client is None:
@@ -135,6 +139,18 @@ async def lifespan(app: FastAPI):
             missing.append("LLM_MODEL_NAME")
         if missing:
             raise RuntimeError("完整模式依赖检查失败：" + "、".join(missing))
+
+    if not initialize_legacy or (
+        not app_config.demo_mode and not app_config.local_mode
+    ):
+        try:
+            async with asyncio.timeout(15):
+                await knowledge_service.verify_active()
+        except Exception as exc:
+            maintenance.set_available(False)
+            logger.error(
+                "当前知识库版本校验失败（{}），请在后台切换版本", type(exc).__name__
+            )
 
     # yield 之前是启动逻辑，yield 之后是关闭逻辑；中间阶段由 FastAPI 正常处理请求
     try:

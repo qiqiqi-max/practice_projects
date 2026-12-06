@@ -19,6 +19,8 @@ from app.agent.graph import graph
 from app.agent.state import DataAgentState
 from app.clients.embedding_client import EmbeddingClient
 from app.core.log import logger
+from app.core.query_access import QueryAccess
+from app.core.query_metrics import QueryMetrics
 from app.repositories.es.value_es_repository import ValueESRepository
 from app.repositories.mysql.dw.dw_mysql_repository import DWMySQLRepository
 from app.repositories.mysql.meta.meta_mysql_repository import MetaMySQLRepository
@@ -27,6 +29,7 @@ from app.repositories.qdrant.column_qdrant_repository import ColumnQdrantReposit
 from app.repositories.qdrant.metric_qdrant_repository import MetricQdrantRepository
 from app.services.demo_query_service import run_demo_query
 from app.services.query_clarification import continue_clarification, historical_question
+from app.services.regional_query import regional_events
 from app.services.result_summary import summarize_result
 
 # 整条问数链路的服务端超时
@@ -49,6 +52,8 @@ class QueryService:
         query_history_repository: QueryHistoryRepository,
         meta_session_factory: async_sessionmaker[AsyncSession],
         demo_mode: bool = False,
+        access: QueryAccess | None = None,
+        knowledge_version: str | None = None,
     ):
         # MySQL 仓储分别负责元数据补全和真实数仓环境信息读取
         self.meta_mysql_repository = meta_mysql_repository
@@ -63,6 +68,8 @@ class QueryService:
         # 客户端断开时请求级 Session 可能停在半途，收尾写入改用独立 Session
         self.meta_session_factory = meta_session_factory
         self.demo_mode = demo_mode
+        self.access = access
+        self.knowledge_version = knowledge_version
 
     async def prepare_clarification(self, parent_history_id: str, answer: str) -> dict:
         history = await self.query_history_repository.get_by_id(parent_history_id)
@@ -72,24 +79,40 @@ class QueryService:
         """执行一次问数工作流，并逐段产出 SSE 消息"""
 
         history_id = str(uuid.uuid4())
+        metrics = QueryMetrics()
         recorded_query = (
             historical_question(clarification_context)
             if clarification_context
             else query
         )
-        await self.query_history_repository.create(history_id, recorded_query)
-
-        # aclosing 保证提前退出时内层生成器和 graph.astream 被及时关闭，不再调度后续节点
-        async with aclosing(
-            self._run(query, history_id, clarification_context)
-        ) as chunks:
-            try:
-                async for chunk in chunks:
-                    yield chunk
-            except asyncio.CancelledError, GeneratorExit:
-                # 前端停止查询或连接断开时，生成器会被取消或关闭，记录需要从 running 收尾
-                await self._mark_interrupted(history_id)
-                raise
+        try:
+            await self.query_history_repository.create(history_id, recorded_query)
+            async with aclosing(
+                self._run(query, history_id, metrics, clarification_context)
+            ) as chunks:
+                try:
+                    async for chunk in chunks:
+                        yield chunk
+                except asyncio.CancelledError, GeneratorExit:
+                    # 先关闭图流，再写入停止状态，并打印完整的阶段耗时。
+                    await chunks.aclose()
+                    if metrics.outcome is None:
+                        metrics.outcome = "stopped"
+                        await self._mark_interrupted(history_id)
+                    raise
+        finally:
+            logger.info(
+                "query_metrics {}",
+                json.dumps(
+                    metrics.report(
+                        history_id,
+                        demo=self.demo_mode,
+                        enterprise=self.access is not None,
+                        knowledge_version=self.knowledge_version,
+                    ),
+                    ensure_ascii=False,
+                ),
+            )
 
     async def _mark_interrupted(self, history_id: str):
         """在取消状态下把运行记录标记为已停止，失败时交给启动清理兜底"""
@@ -98,23 +121,32 @@ class QueryService:
         with anyio.move_on_after(INTERRUPT_WRITE_TIMEOUT_SECONDS, shield=True) as scope:
             try:
                 async with self.meta_session_factory() as session:
-                    await QueryHistoryRepository(session).mark_interrupted(history_id)
+                    await QueryHistoryRepository(session, self.access).mark_interrupted(
+                        history_id
+                    )
             except Exception:
                 logger.exception("标记查询中断失败：{}", history_id)
         if scope.cancelled_caught:
             logger.warning("标记查询中断超时：{}", history_id)
 
     async def _run(
-        self, query: str, history_id: str, clarification_context: dict | None = None
+        self,
+        query: str,
+        history_id: str,
+        metrics: QueryMetrics,
+        clarification_context: dict | None = None,
     ):
         """按运行模式执行问数链路，并逐段产出 SSE 消息"""
 
-        if self.demo_mode:
+        if self.demo_mode and self.access is None:
             async for chunk in run_demo_query(
                 query=query,
                 history_id=history_id,
                 query_history_repository=self.query_history_repository,
                 dw_mysql_repository=self.dw_mysql_repository,
+                metrics=metrics,
+                meta_mysql_repository=self.meta_mysql_repository,
+                knowledge_version=self.knowledge_version,
             ):
                 yield chunk
             return
@@ -130,17 +162,34 @@ class QueryService:
             value_es_repository=self.value_es_repository,
             meta_mysql_repository=self.meta_mysql_repository,
             dw_mysql_repository=self.dw_mysql_repository,
+            query_metrics=metrics,
         )
         has_result = False
         has_error = False
         has_response = False
         try:
-            # stream_mode="custom" 对应节点内部 writer(...) 写出的进度消息
+            if self.access is not None:
+                statements = [
+                    input_context["original_query"],
+                    *(turn["answer"] for turn in input_context["turns"]),
+                ]
+                events = regional_events(
+                    statements,
+                    self.access,
+                    self.meta_mysql_repository,
+                    self.dw_mysql_repository,
+                    metrics,
+                )
+            else:
+                events = graph.astream(
+                    input=state,
+                    context=context,
+                    stream_mode="custom",
+                    config={"callbacks": [metrics]},
+                )
             async with (
                 asyncio.timeout(QUERY_TIMEOUT_SECONDS),
-                aclosing(
-                    graph.astream(input=state, context=context, stream_mode="custom")
-                ) as stream,
+                aclosing(events) as stream,
             ):
                 async for chunk in stream:
                     if chunk.get("type") == "assessment":
@@ -152,16 +201,34 @@ class QueryService:
                             history_id,
                             {**chunk, "clarification_context": input_context},
                         )
+                        metrics.outcome = chunk["status"]
                     elif chunk.get("type") == "result":
                         has_result = True
+                        if self.knowledge_version is not None:
+                            chunk = {
+                                **chunk,
+                                "result_context": {
+                                    "metrics": [],
+                                    "date_filters": [],
+                                    **(chunk.get("result_context") or {}),
+                                    "knowledge_version": self.knowledge_version,
+                                },
+                            }
                         data = chunk.get("data")
                         # 截断标记不单独落库，体现在持久化的摘要文案里
                         summary = summarize_result(
                             data, truncated=bool(chunk.get("truncated"))
                         )
                         await self.query_history_repository.mark_done(
-                            history_id, data, summary, sql=chunk.get("sql")
+                            history_id,
+                            data,
+                            summary,
+                            sql=chunk.get("sql"),
+                            result_context=chunk.get("result_context"),
                         )
+                        metrics.outcome = "result"
+                        if self.access is not None:
+                            chunk = {**chunk, "history_id": history_id}
                     elif chunk.get("type") == "error":
                         has_error = True
                         await self.query_history_repository.mark_error(
@@ -169,6 +236,7 @@ class QueryService:
                             str(chunk.get("message", "查询失败")),
                             sql=chunk.get("sql"),
                         )
+                        metrics.outcome = "error"
 
                     # SSE 要求每条消息以 data: 开头，并以两个换行符结束
                     yield f"data: {json.dumps(chunk, ensure_ascii=False, default=str)}\n\n"
@@ -176,17 +244,24 @@ class QueryService:
             if not has_result and not has_error and not has_response:
                 message = "流程结束但未返回查询结果"
                 await self.query_history_repository.mark_error(history_id, message)
+                metrics.outcome = "error"
                 error = {"type": "error", "message": message}
                 yield f"data: {json.dumps(error, ensure_ascii=False)}\n\n"
         except Exception as e:
             # 真实模式下保留原始错误，不自动降级到演示模式。
             # asyncio 超时异常没有文本，需要单独给出可读的提示
             if isinstance(e, TimeoutError):
+                metrics.outcome = "timeout"
                 message = (
                     f"查询超时（超过 {QUERY_TIMEOUT_SECONDS} 秒），请缩小查询范围后重试"
                 )
             else:
-                message = str(e) or type(e).__name__
+                metrics.outcome = "error"
+                if self.access is not None:
+                    logger.warning("企业问数处理失败 ({})", type(e).__name__)
+                    message = "试点查询暂时不可用，请联系管理员。"
+                else:
+                    message = str(e) or type(e).__name__
             await self.query_history_repository.mark_error(history_id, message)
             error = {"type": "error", "message": message}
             yield f"data: {json.dumps(error, ensure_ascii=False, default=str)}\n\n"

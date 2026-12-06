@@ -6,11 +6,13 @@ FastAPI 依赖组装
 都收敛在这里，避免 HTTP 处理函数直接感知底层基础设施。
 """
 
+import asyncio
 from typing import Annotated
 
 from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.pilot_auth import require_query_access
 from app.clients.embedding_client import EmbeddingClient
 from app.clients.embedding_client_manager import embedding_client_manager
 from app.clients.es_client_manager import es_client_manager
@@ -20,12 +22,18 @@ from app.clients.mysql_client_manager import (
 )
 from app.clients.qdrant_client_manager import qdrant_client_manager
 from app.conf.app_config import app_config
+from app.core.knowledge_version import LEGACY_VERSION
+from app.core.query_access import QueryAccess
 from app.repositories.es.value_es_repository import ValueESRepository
 from app.repositories.mysql.dw.dw_mysql_repository import DWMySQLRepository
 from app.repositories.mysql.meta.meta_mysql_repository import MetaMySQLRepository
 from app.repositories.mysql.meta.query_history_repository import QueryHistoryRepository
+from app.repositories.mysql.meta.versioned_meta_repository import (
+    VersionedMetaRepository,
+)
 from app.repositories.qdrant.column_qdrant_repository import ColumnQdrantRepository
 from app.repositories.qdrant.metric_qdrant_repository import MetricQdrantRepository
+from app.services.admin_runtime import knowledge_service
 from app.services.query_service import QueryService
 
 
@@ -37,19 +45,35 @@ async def get_meta_session():
         yield meta_session
 
 
+async def get_knowledge_version() -> str:
+    """FastAPI caches this dependency once per request across all repositories."""
+    return await asyncio.to_thread(knowledge_service.pin_active_version)
+
+
 async def get_meta_mysql_repository(
     session: Annotated[AsyncSession, Depends(get_meta_session)],
+    version: Annotated[str, Depends(get_knowledge_version)],
 ) -> MetaMySQLRepository:
     """基于请求级 Session 创建元数据仓储"""
 
-    return MetaMySQLRepository(session)
+    if version == LEGACY_VERSION:
+        return MetaMySQLRepository(session)
+    return VersionedMetaRepository(session, version)
 
 
 async def get_query_history_repository(
     session: Annotated[AsyncSession, Depends(get_meta_session)],
+    access: Annotated[QueryAccess | None, Depends(require_query_access)],
 ) -> QueryHistoryRepository:
     """基于请求级 Session 创建问数历史仓储"""
 
+    return QueryHistoryRepository(session, access=access)
+
+
+async def get_legacy_history_repository(
+    session: Annotated[AsyncSession, Depends(get_meta_session)],
+) -> QueryHistoryRepository:
+    """后台集中处理未归属的旧历史。"""
     return QueryHistoryRepository(session)
 
 
@@ -74,22 +98,28 @@ async def get_dw_mysql_repository(
     return DWMySQLRepository(session)
 
 
-async def get_column_qdrant_repository() -> ColumnQdrantRepository:
+async def get_column_qdrant_repository(
+    version: Annotated[str, Depends(get_knowledge_version)],
+) -> ColumnQdrantRepository:
     """创建字段向量检索仓储"""
 
-    return ColumnQdrantRepository(qdrant_client_manager.client)
+    return ColumnQdrantRepository(qdrant_client_manager.client, version)
 
 
-async def get_metric_qdrant_repository() -> MetricQdrantRepository:
+async def get_metric_qdrant_repository(
+    version: Annotated[str, Depends(get_knowledge_version)],
+) -> MetricQdrantRepository:
     """创建指标向量检索仓储"""
 
-    return MetricQdrantRepository(qdrant_client_manager.client)
+    return MetricQdrantRepository(qdrant_client_manager.client, version)
 
 
-async def get_value_es_repository() -> ValueESRepository:
+async def get_value_es_repository(
+    version: Annotated[str, Depends(get_knowledge_version)],
+) -> ValueESRepository:
     """创建字段取值全文检索仓储"""
 
-    return ValueESRepository(es_client_manager.client)
+    return ValueESRepository(es_client_manager.client, version=version)
 
 
 async def get_query_service(
@@ -108,6 +138,8 @@ async def get_query_service(
     query_history_repository: Annotated[
         QueryHistoryRepository, Depends(get_query_history_repository)
     ],
+    access: Annotated[QueryAccess | None, Depends(require_query_access)],
+    version: Annotated[str, Depends(get_knowledge_version)],
 ) -> QueryService:
     """组装一次查询所需的业务服务"""
 
@@ -125,4 +157,6 @@ async def get_query_service(
         query_history_repository=query_history_repository,
         meta_session_factory=meta_mysql_client_manager.session_factory,
         demo_mode=use_demo_mode,
+        access=access,
+        knowledge_version=version,
     )

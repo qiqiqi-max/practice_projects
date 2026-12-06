@@ -40,7 +40,14 @@ def test_migration_adds_missing_nullable_columns_once():
         )
 
     with engine.begin() as connection:
-        assert ensure_query_history_columns(connection) == ["sql", "response"]
+        assert ensure_query_history_columns(connection) == [
+            "sql",
+            "response",
+            "result_context",
+            "owner_id",
+            "department_id",
+            "scope_key",
+        ]
     with engine.begin() as connection:
         # 再次启动时不重复加列
         assert ensure_query_history_columns(connection) == []
@@ -48,9 +55,22 @@ def test_migration_adds_missing_nullable_columns_once():
     assert "sql" in _columns(engine)
     with engine.connect() as connection:
         row = connection.execute(
-            text("SELECT query, sql, response FROM query_history")
+            text("SELECT query, sql, response, result_context FROM query_history")
         ).one()
-    assert tuple(row) == ("q", None, None)
+    assert tuple(row) == ("q", None, None, None)
+
+
+def test_mark_done_keeps_result_context_in_history_detail():
+    model = QueryHistoryMySQL(id="h1", query="q", status="running")
+    repository = QueryHistoryRepository(_FakeSession(model))
+    context = {
+        "metrics": [{"name": "订单数", "definition": "按订单去重"}],
+        "date_filters": ["date_id >= 20250101"],
+    }
+
+    asyncio.run(repository.mark_done("h1", [{"a": 1}], "ok", result_context=context))
+
+    assert repository.to_entity(model).result_context == context
 
 
 def test_migration_is_noop_for_tables_created_from_the_model():
@@ -74,7 +94,10 @@ class _FakeSession:
     def __init__(self, model):
         self.model = model
 
-    async def get(self, _model_class, _history_id):
+    async def execute(self, _statement):
+        return self
+
+    def scalar_one_or_none(self):
         return self.model
 
     async def commit(self):

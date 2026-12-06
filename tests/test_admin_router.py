@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from app.api.dependencies import get_meta_session, get_query_history_repository
+from app.api.dependencies import get_legacy_history_repository, get_meta_session
 from app.api.routers import admin_router as module
 from app.conf.app_config import app_config
 from app.models.query_history import QueryHistoryMySQL
@@ -79,7 +79,7 @@ def client(tmp_path, monkeypatch):
             yield QueryHistoryRepository(AsyncAdapter(session))
 
     app.dependency_overrides[get_meta_session] = session_dep
-    app.dependency_overrides[get_query_history_repository] = repo_dep
+    app.dependency_overrides[get_legacy_history_repository] = repo_dep
     with TestClient(
         app, base_url="http://127.0.0.1", client=("127.0.0.1", 4000)
     ) as client:

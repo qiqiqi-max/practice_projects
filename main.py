@@ -11,12 +11,15 @@ import uuid
 from fastapi import FastAPI, Request
 
 from app.api.lifespan import lifespan
+from app.api.pilot_auth import configure_pilot_auth, pilot_auth
 from app.api.routers.admin_router import admin_router
 from app.api.routers.query_router import query_router
+from app.conf.pilot_auth import load_pilot_auth_settings
 from app.core.context import request_id_ctx_var
 
 # lifespan 交给 FastAPI 管理，用于在服务启动和关闭时统一初始化与释放外部客户端
 app = FastAPI(lifespan=lifespan)
+configure_pilot_auth(app, load_pilot_auth_settings())
 
 # 把查询路由注册进应用；没有挂载时，/docs 和真实 HTTP 请求都访问不到该接口
 app.include_router(query_router)
@@ -27,7 +30,12 @@ app.include_router(admin_router)
 async def add_request_id(request: Request, call_next):
     # 请求被处理之前
     request_id = uuid.uuid4()
-    request_id_ctx_var.set(request_id)
-    response = await call_next(request)
-    # 请求被处理之后
-    return response
+    token = request_id_ctx_var.set(request_id)
+    try:
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = str(request_id)
+        if pilot_auth(request) and request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+    finally:
+        request_id_ctx_var.reset(token)

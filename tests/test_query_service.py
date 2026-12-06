@@ -16,7 +16,9 @@ class _FakeHistoryRepository:
     async def create(self, history_id, query):
         self.history_id = history_id
 
-    async def mark_done(self, history_id, result, summary, sql=None):
+    async def mark_done(
+        self, history_id, result, summary, sql=None, *, result_context=None
+    ):
         self.summaries.append(summary)
 
     async def mark_error(self, history_id, message, sql=None):
@@ -106,6 +108,37 @@ def test_client_disconnect_marks_history_interrupted(monkeypatch):
     assert len(chunks) == 1
     assert len(session_factory.calls) == 1
     assert history_repository.errors == []
+
+
+def test_client_disconnect_after_terminal_error_preserves_error_outcome(monkeypatch):
+    class ErrorGraph:
+        async def astream(self, **kwargs):
+            yield {"type": "error", "message": "校验失败"}
+
+    reports = []
+
+    class Logger:
+        def info(self, template, report):
+            reports.append(json.loads(report))
+
+    monkeypatch.setattr(query_service_module, "graph", ErrorGraph())
+    monkeypatch.setattr(query_service_module, "logger", Logger())
+    history = _FakeHistoryRepository()
+    session_factory = _FakeSessionFactory()
+    service = _build_service(history, session_factory)
+
+    async def exercise():
+        stream = service.query("q")
+        assert (
+            json.loads((await anext(stream)).removeprefix("data: "))["type"] == "error"
+        )
+        await stream.aclose()
+
+    asyncio.run(exercise())
+
+    assert history.errors == ["校验失败"]
+    assert reports[0]["outcome"] == "error"
+    assert session_factory.calls == []
 
 
 def test_streaming_response_closes_generator_on_disconnect():

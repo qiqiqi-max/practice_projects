@@ -19,6 +19,7 @@ import type { ChatMessage, StepState } from "../types/agent";
 const stepOrder = [
   "检查问题与数据",
   "抽取关键词",
+  "准备召回",
   "召回字段信息",
   "召回指标信息",
   "召回字段取值",

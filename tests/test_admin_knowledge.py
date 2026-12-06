@@ -108,7 +108,7 @@ def test_metadata_save_is_persistent_and_rejects_stale_edits(tmp_path):
     )
 
 
-def test_maintenance_excludes_queries_and_stays_blocked_after_failure():
+def test_candidate_builds_and_active_release_availability_are_independent():
     from app.core.maintenance import MaintenanceState
 
     gate = MaintenanceState()
@@ -116,21 +116,25 @@ def test_maintenance_excludes_queries_and_stays_blocked_after_failure():
     async def exercise():
         async with gate.query():
             assert gate.snapshot()["active_queries"] == 1
+            gate.start_build()
             with pytest.raises(HTTPException) as error:
                 gate.start_build()
             assert error.value.status_code == 409
-        gate.start_build()
+            async with gate.query():
+                assert gate.snapshot()["active_queries"] == 2
+        gate.set_available(False)
         with pytest.raises(HTTPException):
             async with gate.query():
-                pytest.fail("query entered during build")
-        gate.finish_build(False)
+                pytest.fail("query entered with an unavailable active release")
+        gate.finish_build()
         assert gate.snapshot() == {
             "building": False,
             "blocked": True,
             "active_queries": 0,
         }
         gate.start_build()
-        gate.finish_build(True)
+        gate.finish_build()
+        gate.set_available(True)
         async with gate.query():
             pass
         assert gate.snapshot()["active_queries"] == 0
@@ -153,7 +157,9 @@ def test_query_counter_is_released_on_cancellation():
     asyncio.run(exercise())
 
 
-def test_build_failure_is_sanitized_and_success_unlocks(tmp_path, monkeypatch):
+def test_build_failure_is_sanitized_and_success_only_creates_candidate(
+    tmp_path, monkeypatch
+):
     import app.services.admin_knowledge as module
     from app.core.maintenance import MaintenanceState
 
@@ -167,6 +173,7 @@ def test_build_failure_is_sanitized_and_success_unlocks(tmp_path, monkeypatch):
 
     async def succeeds(config_path, progress):
         progress("构建完成", 6, 6)
+        return {"tables": 1}
 
     async def wait_for_job():
         for _ in range(100):
@@ -183,19 +190,20 @@ def test_build_failure_is_sanitized_and_success_unlocks(tmp_path, monkeypatch):
         failed = service.list_builds()["items"][0]
         assert failed["status"] == "error"
         assert "top-secret" not in json.dumps(failed)
-        assert gate.snapshot()["blocked"] is True
+        assert gate.snapshot()["blocked"] is False
         monkeypatch.setattr(service, "_execute_build", succeeds)
-        await service.start_build()
+        candidate = await service.start_build()
         await wait_for_job()
         assert service.list_builds()["items"][0]["status"] == "done"
-        assert service.read_metadata()["dirty"] is False
+        assert service.read_metadata()["dirty"] is True
+        assert service.release_status()["versions"][0]["id"] == candidate["id"]
         assert gate.snapshot()["blocked"] is False
         await service.close()
 
     asyncio.run(exercise())
 
 
-def test_build_state_write_failure_is_observed_and_leaves_queries_blocked(
+def test_build_state_write_failure_leaves_current_release_serving(
     tmp_path, monkeypatch
 ):
     import app.services.admin_knowledge as module
@@ -215,7 +223,7 @@ def test_build_state_write_failure_is_observed_and_leaves_queries_blocked(
         await task
         assert gate.snapshot() == {
             "building": False,
-            "blocked": True,
+            "blocked": False,
             "active_queries": 0,
         }
         await service.close()
@@ -223,7 +231,7 @@ def test_build_state_write_failure_is_observed_and_leaves_queries_blocked(
     asyncio.run(exercise())
 
 
-def test_recovery_marks_unfinished_job_interrupted_and_blocks_queries(
+def test_recovery_marks_unfinished_candidate_interrupted_and_keeps_queries_available(
     tmp_path, monkeypatch
 ):
     import app.services.admin_knowledge as module
@@ -246,7 +254,7 @@ def test_recovery_marks_unfinished_job_interrupted_and_blocks_queries(
     restarted = module.AdminKnowledgeService(service.config_path, tmp_path / "admin")
     restarted.recover()
     assert restarted.list_builds()["items"][0]["status"] == "interrupted"
-    assert gate.snapshot()["blocked"] is True
+    assert gate.snapshot()["blocked"] is False
 
 
 def test_metadata_concurrent_edit_has_one_winner_and_atomic_failure_keeps_file(

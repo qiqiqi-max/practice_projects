@@ -1,10 +1,15 @@
 import { CheckCheck, Database, Download, Pencil, Plus, RefreshCw, Save, Search, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { adminApi } from "../lib/adminApi";
-import type { Metadata, MetadataColumn, MetadataInput, MetadataMetric, MetadataTable, SchemaTable } from "../types/admin";
+import type { Metadata, MetadataColumn, MetadataInput, MetadataMetric, MetadataTable, MetricCalculation, SchemaTable } from "../types/admin";
 import { Badge, Empty, Field, LoadError, Loading, Modal, Notice, Section, errorMessage, navigateTabs, shortRevision, useDirty, useResource } from "./shared";
 
 const roles: Record<MetadataColumn["role"], string> = { primary_key: "主键", foreign_key: "外键", measure: "度量", dimension: "维度" };
+const operations: Record<MetricCalculation["operation"], string> = {
+  sum: "求和",
+  count_distinct: "去重计数",
+  sum_per_distinct: "金额求和 ÷ 去重计数",
+};
 const splitList = (value: string) => [...new Set(value.split(/[,，\n]/).map(item => item.trim()).filter(Boolean))];
 const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/;
 function inputOf(data: Metadata): MetadataInput { return { revision: data.revision, tables: structuredClone(data.tables), metrics: structuredClone(data.metrics) }; }
@@ -41,6 +46,13 @@ export function validateMetadata(data: MetadataInput): string[] {
     validateText(`指标「${metric.name}」`, metric);
     if (metric.relevant_columns.length > 1000) errors.push(`指标「${metric.name}」最多支持 1000 个关联字段。`);
     if (new Set(metric.relevant_columns).size !== metric.relevant_columns.length) errors.push(`指标「${metric.name}」包含重复关联字段。`);
+    if (metric.calculation) {
+      const expected = metric.calculation.operation === "sum_per_distinct" ? 2 : 1;
+      const sourceTables = new Set(metric.relevant_columns.map(ref => ref.split(".")[0]));
+      if (!metric.description.trim()) errors.push(`指标「${metric.name}」需要业务说明。`);
+      if (!metric.calculation.grain.trim() || metric.calculation.grain.trim().length > 128) errors.push(`指标「${metric.name}」需要 1–128 个字符的统计粒度。`);
+      if (metric.relevant_columns.length !== expected || sourceTables.size !== 1) errors.push(`指标「${metric.name}」需要同一张表的 ${expected} 个关联字段。`);
+    }
     for (const column of metric.relevant_columns) if (!columns.has(column)) errors.push(`指标「${metric.name}」引用了不存在的字段「${column}」。`);
   }
   return errors;
@@ -103,7 +115,7 @@ export function MetadataPage({ onDirty, openBuilds }: { onDirty: (value: boolean
     const errors = validateMetadata(draft);
     if (errors.length) { setFeedback({ kind: "error", messages: errors }); return; }
     setSaving(true); setFeedback(undefined);
-    try { resource.setData(await adminApi.saveMetadata(draft)); setFeedback({ kind: "success", messages: ["元数据已保存。请前往知识库构建，让智能体使用最新定义。"] }); }
+    try { resource.setData(await adminApi.saveMetadata(draft)); setFeedback({ kind: "success", messages: ["元数据已保存。请前往知识库构建并发布候选版本。"] }); }
     catch (error) { setFeedback({ kind: "error", messages: [errorMessage(error)] }); }
     finally { setSaving(false); }
   }
@@ -124,7 +136,7 @@ export function MetadataPage({ onDirty, openBuilds }: { onDirty: (value: boolean
   if (resource.error) return <LoadError message={resource.error} retry={resource.refresh} />;
   if (!draft || !resource.data) return <Loading />;
   return <div className="adm-stack">
-    <div className="adm-toolbar"><div className="adm-inline"><Badge value={resource.data.dirty ? "warning" : "ready"}>{resource.data.dirty ? "已保存 · 待构建" : "已构建"}</Badge><span className="adm-muted">配置版本 {shortRevision(resource.data.revision)}</span></div><div className="adm-inline"><button className="adm-btn" disabled={saving || resource.loading} onClick={() => { if (!dirty || window.confirm("重新读取会放弃所有尚未保存的元数据更改，确定继续吗？")) { setFeedback(undefined); setSelected(0); resource.refresh(); } }}><RefreshCw size={16} />重新读取</button><button className="adm-btn" onClick={openBuilds}>查看知识库构建</button></div></div>
+    <div className="adm-toolbar"><div className="adm-inline"><Badge value={resource.data.dirty ? "warning" : "ready"}>{resource.data.dirty ? "已保存 · 待发布" : "已生效"}</Badge><span className="adm-muted">配置版本 {shortRevision(resource.data.revision)}</span></div><div className="adm-inline"><button className="adm-btn" disabled={saving || resource.loading} onClick={() => { if (!dirty || window.confirm("重新读取会放弃所有尚未保存的元数据更改，确定继续吗？")) { setFeedback(undefined); setSelected(0); resource.refresh(); } }}><RefreshCw size={16} />重新读取</button><button className="adm-btn" onClick={openBuilds}>查看知识库构建</button></div></div>
     {feedback && <Notice kind={feedback.kind}>{feedback.messages.length === 1 ? feedback.messages[0] : <ul>{feedback.messages.map((message, index) => <li key={index}>{message}</li>)}</ul>}</Notice>}
     <fieldset className="adm-fieldset adm-stack" disabled={saving || resource.loading}>
     <div className="adm-tabs" role="tablist" aria-label="元数据类型" onKeyDown={navigateTabs}><button role="tab" tabIndex={tab === "tables" ? 0 : -1} aria-selected={tab === "tables"} onClick={() => setTab("tables")}>数据表与字段 <span>{draft.tables.length}</span></button><button role="tab" tabIndex={tab === "metrics" ? 0 : -1} aria-selected={tab === "metrics"} onClick={() => setTab("metrics")}>业务指标 <span>{draft.metrics.length}</span></button></div>
@@ -151,6 +163,7 @@ function MetadataEditor({ editor, availableColumns, onClose, onSave }: { editor:
   const close = () => { if (!changed || window.confirm("放弃当前编辑内容？")) onClose(); };
   const kindLabel = editor.kind === "table" ? "数据表" : editor.kind === "column" ? "字段" : "指标";
   const update = (key: string, next: unknown) => setValue(previous => ({ ...previous, [key]: next }));
+  const calculation = editor.kind === "metric" ? (value as MetadataMetric).calculation : null;
   return <Modal title={`${editor.index < 0 ? "新增" : "编辑"}${kindLabel}`} onClose={close}><form className="adm-stack" onSubmit={event => {
     event.preventDefault();
     if (editor.kind !== "metric" && !identifier.test(value.name)) { setError("名称必须以字母或下划线开头，只能包含字母、数字和下划线。"); return; }
@@ -162,6 +175,34 @@ function MetadataEditor({ editor, availableColumns, onClose, onSave }: { editor:
     {editor.kind === "column" && <Field label="字段角色"><select value={(value as MetadataColumn).role} onChange={event => update("role", event.target.value)}>{Object.entries(roles).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></Field>}
     <Field label="业务描述"><textarea rows={3} maxLength={10000} value={value.description} onChange={event => update("description", event.target.value)} placeholder="说明这个定义的业务含义与使用方式" /></Field>
     {editor.kind !== "table" && <Field label="常用别名" hint="多个别名用逗号或换行分隔。"><textarea rows={2} value={aliases} onChange={event => setAliases(event.target.value)} placeholder="例如：销售额，成交额" /></Field>}
+    {editor.kind === "metric" && (
+      <Field label="计算方式">
+        <select value={calculation?.operation ?? ""} onChange={event => {
+          const operation = event.target.value as MetricCalculation["operation"] | "";
+          update("calculation", operation ? {
+            operation,
+            grain: calculation?.grain ?? "",
+            decimal_places: operation === "count_distinct" ? null : calculation?.decimal_places,
+          } : null);
+        }}>
+          <option value="">使用业务描述</option>
+          {Object.entries(operations).map(([operation, label]) => <option key={operation} value={operation}>{label}</option>)}
+        </select>
+      </Field>
+    )}
+    {calculation && (
+      <>
+        <Field label="统计粒度"><input required maxLength={128} value={calculation.grain} onChange={event => update("calculation", { ...calculation, grain: event.target.value })} /></Field>
+        {calculation.operation !== "count_distinct" && (
+          <Field label="结果小数位数" hint="留空时保留原始精度。">
+            <input type="number" min={0} max={8} value={calculation.decimal_places ?? ""} onChange={event => update("calculation", { ...calculation, decimal_places: event.target.value === "" ? null : event.target.valueAsNumber })} />
+          </Field>
+        )}
+        {calculation.operation === "sum_per_distinct" && (
+          <Notice>依次选择求和字段、去重计数字段。两者须来自同一张表。当前顺序为 {(value as MetadataMetric).relevant_columns.join("、") || "尚未选择"}。</Notice>
+        )}
+      </>
+    )}
     {editor.kind === "column" && <label className="adm-checkbox"><input type="checkbox" checked={(value as MetadataColumn).sync} onChange={event => update("sync", event.target.checked)} /><span>将该字段的实际取值同步到知识库<small>适用于地区、品类等需要理解具体取值的维度字段。</small></span></label>}
     {editor.kind === "metric" && <fieldset className="adm-fieldset"><legend className="adm-label">关联字段</legend><Field label="筛选可关联字段"><input value={columnFilter} onChange={event => setColumnFilter(event.target.value)} placeholder="表名或字段名" /></Field><div className="adm-reference-list">{[...new Set([...availableColumns, ...(value as MetadataMetric).relevant_columns])].filter(ref => ref.toLowerCase().includes(columnFilter.toLowerCase())).map(ref => <label className="adm-checkbox" key={ref}><input type="checkbox" checked={(value as MetadataMetric).relevant_columns.includes(ref)} onChange={event => update("relevant_columns", event.target.checked ? [...(value as MetadataMetric).relevant_columns, ref] : (value as MetadataMetric).relevant_columns.filter(item => item !== ref))} /><span className="adm-code">{ref}{!availableColumns.includes(ref) && <span className="adm-danger">（字段已不存在，请移除）</span>}</span></label>)}{availableColumns.length === 0 && <Empty>请先添加数据表与字段。</Empty>}</div><p className="adm-muted">已选择 {(value as MetadataMetric).relevant_columns.length} 个关联字段</p></fieldset>}
     <div className="adm-modal-actions"><button type="button" className="adm-btn" onClick={close}>取消</button><button type="submit" className="adm-btn adm-btn-primary">应用到草稿</button></div>

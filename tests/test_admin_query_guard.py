@@ -20,8 +20,7 @@ def test_query_is_reserved_before_response_starts_and_released_after(monkeypatch
     async def exercise():
         response = await module.query_handler(QuerySchema(query="test"), Service())
         assert gate.snapshot()["active_queries"] == 1
-        with pytest.raises(HTTPException):
-            gate.start_build()
+        gate.start_build()
         sent = []
 
         async def send(message):
@@ -33,7 +32,8 @@ def test_query_is_reserved_before_response_starts_and_released_after(monkeypatch
         await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
         assert sent[0]["status"] == 200
         assert gate.snapshot()["active_queries"] == 0
-        gate.start_build()
+        assert gate.snapshot()["building"] is True
+        gate.set_available(False)
         with pytest.raises(HTTPException) as error:
             await module.query_handler(QuerySchema(query="test"), Service())
         assert error.value.status_code == 409

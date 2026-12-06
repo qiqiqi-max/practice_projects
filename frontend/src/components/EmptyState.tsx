@@ -14,6 +14,7 @@ import {
 
 type EmptyStateProps = {
   examples: string[];
+  enterprise?: boolean;
   onUseExample: (example: string) => void;
 };
 
@@ -45,7 +46,22 @@ const DOMAINS = [
   },
 ];
 
-export function EmptyState({ examples, onUseExample }: EmptyStateProps) {
+export function EmptyState({ examples, enterprise = false, onUseExample }: EmptyStateProps) {
+  if (enterprise) {
+    return (
+      <section className="mx-auto w-full max-w-4xl space-y-4 px-4 py-8 sm:px-6">
+        <h1 className="text-2xl font-semibold text-slate-900">大区指标查询</h1>
+        <p className="text-sm text-slate-700">查询本部门授权大区的 GMV 和订单数。请提供年份、季度或月份。</p>
+        <div className="grid gap-2">
+          {examples.map(example => (
+            <button key={example} type="button" onClick={() => onUseExample(example)} className="flex min-h-11 items-center justify-between gap-2 rounded-lg border border-slate-300 bg-white px-4 py-3 text-left text-sm text-slate-800 hover:bg-slate-50">
+              {example}<ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+            </button>
+          ))}
+        </div>
+      </section>
+    );
+  }
   return (
     <div className="mx-auto flex min-h-full w-full max-w-6xl flex-col justify-center px-4 py-8 sm:px-8 lg:py-10">
       {/* 顶部数仓仪表盘控制台标头 */}

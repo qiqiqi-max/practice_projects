@@ -22,6 +22,7 @@ import jieba
 from elasticsearch import AsyncElasticsearch
 
 from app.conf.app_config import app_config, resolve_project_path
+from app.core.knowledge_version import LEGACY_VERSION, versioned_name
 from app.entities.value_info import ValueInfo
 
 
@@ -52,15 +53,50 @@ class ValueESRepository:
     }
 
     def __init__(
-        self, client: AsyncElasticsearch | None, local_path: Path | None = None
+        self,
+        client: AsyncElasticsearch | None,
+        local_path: Path | None = None,
+        *,
+        version: str = LEGACY_VERSION,
     ):
         self.client = client
         self.local_mode = app_config.local_mode
         self.local_path = local_path or (
             resolve_project_path(app_config.local_data_dir) / "value_index.json"
         )
+        self.version = version
+        self.index_name = versioned_name(self.index_name, version)
+        if version != LEGACY_VERSION:
+            self.local_path = (
+                self.local_path.parent
+                / "knowledge_versions"
+                / version
+                / self.local_path.name
+            )
         if not self.local_mode and self.client is None:
             raise RuntimeError("Elasticsearch 客户端未初始化")
+
+    async def count(self) -> int:
+        if self.local_mode:
+            return await asyncio.to_thread(self._count_local)
+        response = await self.client.count(index=self.index_name)
+        return int(response["count"])
+
+    def _count_local(self) -> int:
+        records = json.loads(self.local_path.read_text(encoding="utf-8"))
+        if not isinstance(records, list):
+            raise ValueError("字段值索引格式错误")
+        ids = {
+            record["id"]
+            for record in records
+            if isinstance(record, dict)
+            and all(
+                isinstance(record.get(key), str) for key in ("id", "value", "column_id")
+            )
+        }
+        if len(ids) != len(records):
+            raise ValueError("字段值索引含无效记录")
+        return len(ids)
 
     async def ensure_index(self):
         """确保字段取值索引已经创建好"""
@@ -136,7 +172,8 @@ class ValueESRepository:
     def _read_local(self) -> list[dict]:
         path = self.local_path.resolve()
         with self._local_cache_lock:
-            self._ensure_local_index()
+            if self.version == LEGACY_VERSION:
+                self._ensure_local_index()
             for _ in range(3):
                 version = self._file_version(path)
                 cached = self._local_cache.get(path)

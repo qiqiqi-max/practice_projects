@@ -26,6 +26,7 @@ import {
   toCsv,
   toTsv,
 } from "../lib/resultData";
+import type { ResultContext } from "../types/agent";
 import { ResultChart } from "./ResultChart";
 import { ResultTable } from "./ResultTable";
 import { SqlBlock } from "./SqlBlock";
@@ -37,6 +38,7 @@ type ResultPanelProps = {
   truncated?: boolean;
   sql?: string;
   query?: string;
+  resultContext?: ResultContext;
 };
 
 function KpiMetricsGrid({ items }: { items: Array<{ label: string; value: number }> }) {
@@ -60,7 +62,7 @@ function KpiMetricsGrid({ items }: { items: Array<{ label: string; value: number
   );
 }
 
-export function ResultPanel({ data, truncated = false, sql, query = "" }: ResultPanelProps) {
+export function ResultPanel({ data, truncated = false, sql, query = "", resultContext }: ResultPanelProps) {
   const { rows, columns, plan, kpis } = useMemo(() => {
     const rows = normalizeRows(data);
     return { rows, columns: describeColumns(rows), plan: planChart(rows), kpis: kpiValues(rows) };
@@ -151,6 +153,29 @@ export function ResultPanel({ data, truncated = false, sql, query = "" }: Result
           </div>
         </div>
       </div>
+
+      {resultContext && (resultContext.metrics.length > 0 || resultContext.date_filters.length > 0 || resultContext.knowledge_version) && (
+        <details className="border-b border-slate-200 bg-slate-50/60 px-3 py-2 text-sm text-slate-700">
+          <summary className="cursor-pointer font-medium">指标口径与日期筛选</summary>
+          <div className="mt-2 space-y-2">
+            {resultContext.department && <p>数据范围 · {resultContext.department}</p>}
+            {resultContext.knowledge_version && <p>知识库版本 · <code title={resultContext.knowledge_version}>{resultContext.knowledge_version === "legacy" ? "初始知识库" : resultContext.knowledge_version.slice(0, 12)}</code></p>}
+            {resultContext.metrics.map((metric) => (
+              <div key={metric.name}>
+                <p><strong>{metric.name}</strong> {metric.definition}</p>
+                {metric.grain && <p>统计粒度 · {metric.grain}</p>}
+                {metric.formula && <code className="break-all text-xs text-slate-600">{metric.formula}</code>}
+              </div>
+            ))}
+            <div>
+              <p className="font-medium">SQL 日期筛选</p>
+              {resultContext.date_filters.length
+                ? resultContext.date_filters.map((filter) => <code className="block break-all text-xs text-slate-600" key={filter}>{filter}</code>)
+                : <p>未识别到日期筛选。</p>}
+            </div>
+          </div>
+        </details>
+      )}
 
       {/* 截断警告提示 */}
       {truncated && tab !== "sql" && (

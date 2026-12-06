@@ -88,6 +88,7 @@ export function MessageBubble({ message }: { message: ChatMessage }) {
       {message.result !== undefined && (
         <ResultPanel
           data={message.result}
+          resultContext={message.resultContext}
           truncated={message.truncated}
           sql={message.sql}
           query={message.query}

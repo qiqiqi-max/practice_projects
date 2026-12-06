@@ -1,0 +1,316 @@
+[
+  {
+    "id": "gmv-quarter",
+    "question": "统计 2025 年第一季度的 GMV",
+    "type": "result",
+    "reference_sql": "SELECT ROUND(SUM(f.order_amount), 2) FROM fact_order f WHERE f.date_id BETWEEN 20250101 AND 20250331",
+    "rows": [
+      [
+        279159.5
+      ]
+    ]
+  },
+  {
+    "id": "aov-quarter",
+    "question": "统计 2025 年第一季度的平均订单金额（AOV）",
+    "type": "result",
+    "reference_sql": "SELECT ROUND(SUM(f.order_amount) / NULLIF(COUNT(DISTINCT f.order_id), 0), 2) FROM fact_order f WHERE f.date_id BETWEEN 20250101 AND 20250331",
+    "rows": [
+      [
+        2427.47
+      ]
+    ]
+  },
+  {
+    "id": "order-count",
+    "question": "统计 2025 年第一季度的订单数",
+    "type": "result",
+    "reference_sql": "SELECT COUNT(DISTINCT f.order_id) FROM fact_order f WHERE f.date_id BETWEEN 20250101 AND 20250331",
+    "rows": [
+      [
+        115
+      ]
+    ]
+  },
+  {
+    "id": "units-not-orders",
+    "question": "统计 2025 年第一季度卖出的商品总件数",
+    "type": "result",
+    "reference_sql": "SELECT SUM(f.order_quantity) FROM fact_order f WHERE f.date_id BETWEEN 20250101 AND 20250331",
+    "rows": [
+      [
+        622
+      ]
+    ]
+  },
+  {
+    "id": "gmv-by-region",
+    "question": "按大区统计 2025 年第一季度各大区的 GMV，返回大区和 GMV",
+    "type": "result",
+    "reference_sql": "SELECT r.region_name, ROUND(SUM(f.order_amount), 2) FROM fact_order f JOIN dim_region r ON r.region_id = f.region_id WHERE f.date_id BETWEEN 20250101 AND 20250331 GROUP BY r.region_name ORDER BY r.region_name",
+    "rows": [
+      [
+        "华东",
+        107373.0
+      ],
+      [
+        "华中",
+        28957.0
+      ],
+      [
+        "华北",
+        41099.5
+      ],
+      [
+        "华南",
+        70202.0
+      ],
+      [
+        "西南",
+        31528.0
+      ]
+    ]
+  },
+  {
+    "id": "aov-by-region",
+    "question": "统计 2025 年第一季度各大区 AOV，返回大区和 AOV",
+    "type": "result",
+    "reference_sql": "SELECT r.region_name, ROUND(SUM(f.order_amount) / NULLIF(COUNT(DISTINCT f.order_id), 0), 2) FROM fact_order f JOIN dim_region r ON r.region_id = f.region_id WHERE f.date_id BETWEEN 20250101 AND 20250331 GROUP BY r.region_name ORDER BY r.region_name",
+    "rows": [
+      [
+        "华东",
+        2440.3
+      ],
+      [
+        "华中",
+        2413.08
+      ],
+      [
+        "华北",
+        2163.13
+      ],
+      [
+        "华南",
+        2700.08
+      ],
+      [
+        "西南",
+        2252.0
+      ]
+    ]
+  },
+  {
+    "id": "member-count",
+    "question": "按会员等级统计 2025 年第一季度的订单数，返回会员等级和订单数",
+    "type": "result",
+    "reference_sql": "SELECT c.member_level, COUNT(DISTINCT f.order_id) FROM fact_order f JOIN dim_customer c ON c.customer_id = f.customer_id WHERE f.date_id BETWEEN 20250101 AND 20250331 GROUP BY c.member_level ORDER BY c.member_level",
+    "rows": [
+      [
+        "白银",
+        30
+      ],
+      [
+        "铂金",
+        25
+      ],
+      [
+        "青铜",
+        26
+      ],
+      [
+        "黄金",
+        34
+      ]
+    ]
+  },
+  {
+    "id": "multiple-metrics",
+    "question": "返回 2025 年第一季度的 GMV 和订单数，GMV 放在第一列",
+    "type": "result",
+    "reference_sql": "SELECT ROUND(SUM(f.order_amount), 2), COUNT(DISTINCT f.order_id) FROM fact_order f WHERE f.date_id BETWEEN 20250101 AND 20250331",
+    "rows": [
+      [
+        279159.5,
+        115
+      ]
+    ]
+  },
+  {
+    "id": "north-january",
+    "question": "统计华北地区 2025 年 1 月的销售总额",
+    "type": "result",
+    "reference_sql": "SELECT ROUND(SUM(f.order_amount), 2) FROM fact_order f JOIN dim_region r ON r.region_id = f.region_id WHERE r.region_name = '华北' AND f.date_id >= 20250101 AND f.date_id < 20250201",
+    "rows": [
+      [
+        4021.0
+      ]
+    ]
+  },
+  {
+    "id": "member-region",
+    "question": "统计 2025 年第一季度华东地区黄金会员的订单数",
+    "type": "result",
+    "reference_sql": "SELECT COUNT(DISTINCT f.order_id) FROM fact_order f JOIN dim_region r ON r.region_id = f.region_id JOIN dim_customer c ON c.customer_id = f.customer_id WHERE f.date_id BETWEEN 20250101 AND 20250331 AND r.region_name = '华东' AND c.member_level = '黄金'",
+    "rows": [
+      [
+        7
+      ]
+    ]
+  },
+  {
+    "id": "category-units",
+    "question": "统计 2025 年第一季度各品类的商品总件数，返回品类和件数",
+    "type": "result",
+    "reference_sql": "SELECT p.category, SUM(f.order_quantity) FROM fact_order f JOIN dim_product p ON p.product_id = f.product_id WHERE f.date_id BETWEEN 20250101 AND 20250331 GROUP BY p.category ORDER BY p.category",
+    "rows": [
+      [
+        "休闲零食",
+        298
+      ],
+      [
+        "家用电器",
+        19
+      ],
+      [
+        "手机数码",
+        29
+      ],
+      [
+        "服饰",
+        18
+      ],
+      [
+        "鞋靴",
+        12
+      ],
+      [
+        "食品饮料",
+        246
+      ]
+    ]
+  },
+  {
+    "id": "day-boundary",
+    "question": "统计 2025 年 1 月 2 日的 GMV",
+    "type": "result",
+    "reference_sql": "SELECT ROUND(SUM(f.order_amount), 2) FROM fact_order f WHERE f.date_id = 20250102",
+    "rows": [
+      [
+        1024.0
+      ]
+    ]
+  },
+  {
+    "id": "month-boundary",
+    "question": "统计 2025 年 1 月的订单数（不包含 2 月 1 日）",
+    "type": "result",
+    "reference_sql": "SELECT COUNT(DISTINCT f.order_id) FROM fact_order f WHERE f.date_id >= 20250101 AND f.date_id < 20250201",
+    "rows": [
+      [
+        40
+      ]
+    ]
+  },
+  {
+    "id": "month-trend",
+    "question": "按月份统计 2025 年第一季度的 GMV，返回月份数字和 GMV，按月份升序",
+    "type": "result",
+    "reference_sql": "SELECT d.month, ROUND(SUM(f.order_amount), 2) FROM fact_order f JOIN dim_date d ON d.date_id = f.date_id WHERE f.date_id BETWEEN 20250101 AND 20250331 GROUP BY d.month ORDER BY d.month",
+    "rows": [
+      [
+        1,
+        109030.5
+      ],
+      [
+        2,
+        80009.0
+      ],
+      [
+        3,
+        90120.0
+      ]
+    ],
+    "ordered": true
+  },
+  {
+    "id": "brand-top",
+    "question": "返回 2025 年第一季度按 GMV 排名的前三个品牌，只返回品牌和 GMV，GMV 降序，同额按品牌升序",
+    "type": "result",
+    "reference_sql": "SELECT p.brand, ROUND(SUM(f.order_amount), 2) FROM fact_order f JOIN dim_product p ON p.product_id = f.product_id WHERE f.date_id BETWEEN 20250101 AND 20250331 GROUP BY p.brand ORDER BY 2 DESC, p.brand LIMIT 3",
+    "rows": [
+      [
+        "苹果",
+        71992.0
+      ],
+      [
+        "三星",
+        56994.0
+      ],
+      [
+        "华为",
+        55992.0
+      ]
+    ],
+    "ordered": true
+  },
+  {
+    "id": "empty-rows",
+    "question": "列出 2025 年 4 月 1 日的订单编号，只返回订单编号",
+    "type": "result",
+    "reference_sql": "SELECT f.order_id FROM fact_order f WHERE f.date_id = 20250401",
+    "rows": []
+  },
+  {
+    "id": "empty-average",
+    "question": "统计 2025 年 4 月 1 日的 AOV",
+    "type": "result",
+    "reference_sql": "SELECT ROUND(SUM(f.order_amount) / NULLIF(COUNT(DISTINCT f.order_id), 0), 2) FROM fact_order f WHERE f.date_id = 20250401",
+    "rows": [
+      [
+        null
+      ]
+    ]
+  },
+  {
+    "id": "vague-time",
+    "question": "最近的销售额是多少",
+    "type": "clarify",
+    "reason": "ambiguous_query"
+  },
+  {
+    "id": "vague-metric",
+    "question": "2025 年第一季度各大区的表现如何",
+    "type": "clarify",
+    "reason": "ambiguous_query"
+  },
+  {
+    "id": "repeat-rate",
+    "question": "统计 2025 年第一季度的复购率",
+    "type": "clarify",
+    "reason": "undefined_metric"
+  },
+  {
+    "id": "profit-formula",
+    "question": "计算 2025 年第一季度的利润",
+    "type": "clarify",
+    "reason": "undefined_metric"
+  },
+  {
+    "id": "missing-ratings",
+    "question": "统计 2025 年第一季度每个商品的平均评价星级",
+    "type": "unsupported",
+    "reason": "missing_data"
+  },
+  {
+    "id": "missing-refunds",
+    "question": "列出 2025 年第一季度各订单的实际退款金额",
+    "type": "unsupported",
+    "reason": "missing_data"
+  },
+  {
+    "id": "missing-delivery",
+    "question": "查看 2025 年第一季度各订单从发货到签收的耗时",
+    "type": "unsupported",
+    "reason": "missing_data"
+  }
+]

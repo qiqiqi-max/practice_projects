@@ -200,3 +200,86 @@ def test_recall_nodes_skip_embedding_when_no_keywords(monkeypatch):
         "running",
         "success",
     ]
+
+
+def test_shared_recall_uses_one_model_call_and_one_deduplicated_batch(monkeypatch):
+    from app.agent.nodes import prepare_recall as module
+
+    calls = []
+
+    def extend(prompt):
+        calls.append(prompt)
+        return json.dumps(
+            {
+                "column": ["订单金额", "地区"],
+                "metric": ["GMV", "订单金额"],
+                "value": ["华北地区"],
+            }
+        )
+
+    monkeypatch.setattr(module, "llm", RunnableLambda(extend))
+    embeddings = _FakeEmbeddingClient()
+    runtime, _ = _runtime(embedding_client=embeddings)
+    state = {"query": "华北地区的销售总额", "keywords": ["销售总额", "华北地区"]}
+
+    result = asyncio.run(module.prepare_recall(state, runtime))["prepared_recall"]
+    assert len(calls) == 1
+    assert embeddings.document_calls == [
+        ["销售总额", "华北地区", "订单金额", "地区", "GMV"]
+    ]
+    assert result == {
+        "column_embeddings": [[0.0], [1.0], [4.0], [5.0]],
+        "metric_embeddings": [[0.0], [1.0], [3.0], [4.0]],
+        "value_keywords": ["销售总额", "华北地区"],
+    }
+
+
+def test_invalid_shared_expansion_returns_control_to_independent_recall(monkeypatch):
+    from app.agent.nodes import prepare_recall as module
+
+    monkeypatch.setattr(module, "llm", _fake_llm(["GMV"]))
+    embeddings = _FakeEmbeddingClient()
+    runtime, _ = _runtime(embedding_client=embeddings)
+    result = asyncio.run(
+        module.prepare_recall({"query": "销售总额", "keywords": ["销售总额"]}, runtime)
+    )
+    assert result == {}
+    assert embeddings.document_calls == []
+
+
+def test_empty_shared_value_group_preserves_independent_value_recall(monkeypatch):
+    from app.agent.nodes import prepare_recall as prepare
+    from app.agent.nodes import recall_value as values
+    from app.entities.value_info import ValueInfo
+
+    monkeypatch.setattr(
+        prepare,
+        "llm",
+        _fake_llm({"column": ["订单金额"], "metric": ["GMV"], "value": []}),
+    )
+    monkeypatch.setattr(values, "llm", _fake_llm(["华北"]))
+
+    class Values:
+        async def search(self, keyword):
+            if keyword == "华北":
+                return [
+                    ValueInfo(
+                        id="north", value="华北", column_id="dim_region.region_name"
+                    )
+                ]
+            return []
+
+    runtime, _ = _runtime(
+        embedding_client=_FakeEmbeddingClient(), value_es_repository=Values()
+    )
+    state = {"query": "查华北地区 GMV", "keywords": ["华北地区"]}
+
+    async def exercise():
+        prepared = await prepare.prepare_recall(state, runtime)
+        shared = await values.recall_value({**state, **prepared}, runtime)
+        independent = await values.recall_value(state, runtime)
+        return shared, independent
+
+    shared, independent = asyncio.run(exercise())
+    assert shared == independent
+    assert [item.id for item in shared["retrieved_value_infos"]] == ["north"]

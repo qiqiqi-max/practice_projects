@@ -1,5 +1,6 @@
 import type { QueryHistoryItem } from "../types/agent";
-import type { AuditEntry, Build, ConnectionResult, DatabaseInput, Metadata, MetadataInput, ModelInput, Overview, QueryPage, SchemaTable, SettingsInput, SettingsResponse } from "../types/admin";
+import type { AuditEntry, Build, ConnectionResult, DatabaseInput, Metadata, MetadataInput, ModelInput, Overview, QueryPage, ReleaseStatus, SchemaTable, SettingsInput, SettingsResponse } from "../types/admin";
+import { requestWithSession } from "./authApi";
 
 const BASE = `${import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") ?? ""}/api/admin`;
 
@@ -8,7 +9,7 @@ async function request<T>(path: string, options: { method?: string; body?: unkno
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   let response: Response;
   try {
-    response = await fetch(`${BASE}${path}`, {
+    response = await requestWithSession(`${BASE}${path}`, {
       method: options.method ?? "GET",
       headers: { Accept: "application/json", ...(options.method ? { "Content-Type": "application/json" } : {}) },
       ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
@@ -39,6 +40,9 @@ export const adminApi = {
   saveMetadata: (body: MetadataInput) => request<Metadata>("/metadata", { method: "PUT", body }),
   builds: (signal?: AbortSignal) => request<{ items: Build[] }>("/builds", { signal }),
   startBuild: () => request<Build>("/builds", { method: "POST", body: {} }),
+  releases: (signal?: AbortSignal) => request<ReleaseStatus>("/releases", { signal }),
+  activateRelease: (version: string, expectedActive: string, expectedEpoch: number) => request<ReleaseStatus>(`/releases/${encodeURIComponent(version)}/activate`, { method: "POST", body: { expected_active: expectedActive, expected_epoch: expectedEpoch }, timeout: 35_000 }),
+  rollbackRelease: (expectedActive: string, expectedEpoch: number) => request<ReleaseStatus>("/releases/rollback", { method: "POST", body: { expected_active: expectedActive, expected_epoch: expectedEpoch }, timeout: 35_000 }),
   queries: (page: number, q: string, status: string, signal?: AbortSignal) => request<QueryPage>(`/queries?${new URLSearchParams({ page: String(page), page_size: "20", q, status })}`, { signal }),
   query: (id: string, signal?: AbortSignal) => request<QueryHistoryItem>(`/queries/${encodeURIComponent(id)}`, { signal }),
   deleteQuery: (id: string) => request<void>(`/queries/${encodeURIComponent(id)}`, { method: "DELETE" }),

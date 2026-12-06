@@ -8,8 +8,10 @@ SQL 执行节点
 from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
+from app.agent.query_assessment import confirmed_plan
 from app.agent.state import DataAgentState
 from app.core.log import logger
+from app.services.result_context import result_context
 
 
 async def run_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]):
@@ -26,10 +28,20 @@ async def run_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]):
 
         # 真实数据库访问统一封装在仓储层，节点只负责从状态取 SQL 并触发执行
         result, truncated = await dw_mysql_repository.run(sql)
+        plan = confirmed_plan(state["assessment"], state["query_catalog"])
+        context = result_context(sql, plan["metrics"])
         logger.info(f"SQL执行结果：{result}，是否截断：{truncated}")
         writer({"type": "progress", "step": step, "status": "success"})
         # truncated 和 sql 是附加字段，data 仍是结果行列表，兼容前端表格和历史记录
-        writer({"type": "result", "data": result, "truncated": truncated, "sql": sql})
+        writer(
+            {
+                "type": "result",
+                "data": result,
+                "truncated": truncated,
+                "sql": sql,
+                "result_context": context,
+            }
+        )
 
     except Exception as e:
         logger.error(f"{step} failed: {e}")

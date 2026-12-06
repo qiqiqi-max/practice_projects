@@ -20,6 +20,7 @@ import type { RunStatus, RunSummary } from "../types/agent";
 
 type SidebarProps = {
   apiBaseUrl: string;
+  allowAdmin: boolean;
   historyStatus: "loading" | "ready" | "error";
   loadingHistoryId: string | null;
   isStreaming: boolean;
@@ -69,6 +70,7 @@ const STATUS_MAP: Record<
 
 export function Sidebar({
   apiBaseUrl,
+  allowAdmin,
   historyStatus,
   loadingHistoryId,
   isStreaming,
@@ -202,9 +204,9 @@ export function Sidebar({
       </div>
 
       {/* 底部引擎拓扑与状态 */}
-      <a href="#/admin" aria-disabled={isStreaming} onClick={event => { if (isStreaming) event.preventDefault(); }} className="mx-3 mb-3 flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-100 aria-disabled:opacity-50">
+      {allowAdmin && <a href="#/admin" aria-disabled={isStreaming} onClick={event => { if (isStreaming) event.preventDefault(); }} className="mx-3 mb-3 flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-100 aria-disabled:opacity-50">
         <Server className="h-4 w-4" aria-hidden="true" /> 后台管理
-      </a>
+      </a>}
       <div className="border-t border-slate-200 bg-slate-50/70 p-2.5 font-sans text-sm">
         <div className="flex items-center justify-between text-slate-600">
           <span className="flex items-center gap-1 text-sm uppercase font-bold text-slate-600">

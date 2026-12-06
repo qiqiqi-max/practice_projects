@@ -70,19 +70,33 @@ class RequestsChatModel(BaseChatModel):
         }
 
     @staticmethod
-    def _parse_content(data: dict[str, Any]) -> str:
-        return data["choices"][0]["message"]["content"]
-
-    @staticmethod
-    def _build_result(content: str, stop: list[str] | None) -> ChatResult:
+    def _build_result(data: dict[str, Any], stop: list[str] | None) -> ChatResult:
+        content = data["choices"][0]["message"]["content"]
         if stop:
             for token in stop:
                 if token in content:
                     content = content.split(token, 1)[0]
                     break
-        return ChatResult(
-            generations=[ChatGeneration(message=AIMessage(content=content))]
-        )
+        message = AIMessage(content=content)
+        usage = data.get("usage")
+        if isinstance(usage, dict):
+            input_tokens = usage.get("prompt_tokens")
+            output_tokens = usage.get("completion_tokens")
+            if (
+                type(input_tokens) is int
+                and input_tokens >= 0
+                and type(output_tokens) is int
+                and output_tokens >= 0
+            ):
+                total = usage.get("total_tokens")
+                message.usage_metadata = {
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "total_tokens": total
+                    if type(total) is int and total >= 0
+                    else input_tokens + output_tokens,
+                }
+        return ChatResult(generations=[ChatGeneration(message=message)])
 
     def _resolve_proxy(self) -> str | None:
         """按 requests 的规则（环境变量 + NO_PROXY）选出目标地址要走的代理。
@@ -97,7 +111,7 @@ class RequestsChatModel(BaseChatModel):
             proxy = f"http://{proxy}"
         return proxy
 
-    def _call_api(self, messages: list[BaseMessage]) -> str:
+    def _call_api(self, messages: list[BaseMessage]) -> dict[str, Any]:
         response = requests.post(
             self._endpoint,
             headers=self._build_headers(),
@@ -105,9 +119,9 @@ class RequestsChatModel(BaseChatModel):
             timeout=self.timeout,
         )
         response.raise_for_status()
-        return self._parse_content(response.json())
+        return response.json()
 
-    async def _acall_api(self, messages: list[BaseMessage]) -> str:
+    async def _acall_api(self, messages: list[BaseMessage]) -> dict[str, Any]:
         # 每次调用新建客户端：AsyncClient 的连接池绑定创建时的事件循环，
         # 应用 lifespan、脚本 asyncio.run、测试各自有独立循环，跨循环复用不安全
         client_kwargs: dict[str, Any] = {
@@ -129,7 +143,7 @@ class RequestsChatModel(BaseChatModel):
                 json=self._build_body(messages),
             )
             response.raise_for_status()
-            return self._parse_content(response.json())
+            return response.json()
 
     def _generate(
         self,

@@ -3,10 +3,11 @@
 from sqlalchemy import func, select
 
 from app.models.query_history import QueryHistoryMySQL as History
+from app.repositories.mysql.meta.query_history_repository import history_scope_filters
 
 
 async def list_queries(session, page=1, page_size=20, q="", status=""):
-    conditions = []
+    conditions = list(history_scope_filters())
     if q:
         conditions.append(History.query.contains(q, autoescape=True))
     if status:

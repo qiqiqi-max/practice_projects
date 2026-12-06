@@ -13,6 +13,7 @@ from app.agent.nodes import correct_sql as correct_sql_module
 from app.agent.nodes import filter_metric as filter_metric_module
 from app.agent.nodes import filter_table as filter_table_module
 from app.agent.nodes import generate_sql as generate_sql_module
+from app.agent.nodes import prepare_recall as prepare_recall_module
 from app.agent.nodes import recall_column as recall_column_module
 from app.agent.nodes import recall_metric as recall_metric_module
 from app.agent.nodes import recall_value as recall_value_module
@@ -209,6 +210,10 @@ def _install_fake_llms(
             json.dumps(assessment_response or _ready_assessment(), ensure_ascii=False),
         ),
         recall_column_module: ("recall_column", json.dumps(["订单金额"])),
+        prepare_recall_module: (
+            "prepare_recall",
+            json.dumps({"column": ["订单金额"], "metric": ["GMV"], "value": ["华北"]}),
+        ),
         recall_metric_module: ("recall_metric", json.dumps(["GMV"])),
         recall_value_module: ("recall_value", json.dumps(["华北"])),
         filter_table_module: (
@@ -299,6 +304,10 @@ def test_graph_happy_path_runs_every_node_and_returns_rows(monkeypatch):
         "data": ROWS,
         "truncated": False,
         "sql": GENERATED_SQL,
+        "result_context": {
+            "metrics": [{"name": "GMV", "definition": "成交总额"}],
+            "date_filters": [],
+        },
     }
 
     # 生成节点去掉了代码块围栏，校验和执行拿到的是同一条 SQL
@@ -508,7 +517,9 @@ class _FakeHistoryRepository:
     async def create(self, history_id, query):
         pass
 
-    async def mark_done(self, history_id, result, summary, sql=None):
+    async def mark_done(
+        self, history_id, result, summary, sql=None, *, result_context=None
+    ):
         self.done.append((result, summary, sql))
 
     async def mark_error(self, history_id, message, sql=None):
@@ -531,6 +542,14 @@ def test_query_service_streams_graph_events_as_sse(monkeypatch):
         meta_session_factory=None,
     )
     assert query_service_module.graph is graph_module.graph
+    summaries = []
+
+    class QueryLogger:
+        def info(self, message, payload):
+            if message == "query_metrics {}":
+                summaries.append(json.loads(payload))
+
+    monkeypatch.setattr(query_service_module, "logger", QueryLogger())
 
     async def exercise():
         return [chunk async for chunk in service.query(QUERY)]
@@ -541,11 +560,19 @@ def test_query_service_streams_graph_events_as_sse(monkeypatch):
         chunk.startswith("data: ") and chunk.endswith("\n\n") for chunk in chunks
     )
     events = [json.loads(chunk.removeprefix("data: ")) for chunk in chunks]
+    assert summaries[0]["outcome"] == "result"
+    assert len(summaries[0]["phase_ms"]["assess_query"]) == 1
+    assert len(summaries[0]["phase_ms"]["run_sql"]) == 1
+    assert summaries[0]["sql_corrections"] == 0
     assert events[-1] == {
         "type": "result",
         "data": ROWS,
         "truncated": False,
         "sql": GENERATED_SQL,
+        "result_context": {
+            "metrics": [{"name": "GMV", "definition": "成交总额"}],
+            "date_filters": [],
+        },
     }
     assert history_repository.done == [(ROWS, "查询完成，共 1 行结果。", GENERATED_SQL)]
     assert history_repository.errors == []

@@ -25,6 +25,11 @@ const examples = [
   "查询华东地区 2025 年第一季度销售额最高的前 5 个商品",
   "按会员等级统计 2025 年第一季度的订单数和销售额",
 ];
+const pilotExamples = [
+  "统计 2025 年第一季度各大区的 GMV 和订单数",
+  "按大区统计 2025 年 3 月的 GMV",
+  "查询 2025 年各大区的订单数",
+];
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "Vite /api proxy";
 const RUNS_STORAGE_KEY = "smart-data-querying-agent.recent-runs";
@@ -83,6 +88,7 @@ function upsertRun(
         rows: patch.rows,
         error: patch.error,
         result: patch.result,
+        resultContext: patch.resultContext,
         sql: patch.sql,
       };
 
@@ -99,12 +105,12 @@ function upsertStep(steps: StepState[] = [], event: Extract<AgentEvent, { type: 
   ];
 }
 
-export default function App() {
+export default function App({ enterprise = false, allowAdmin = true }: { enterprise?: boolean; allowAdmin?: boolean }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [activeController, setActiveController] = useState<AbortController | null>(null);
   const [pendingParentHistoryId, setPendingParentHistoryId] = useState<string | null>(null);
-  const [recentRuns, setRecentRuns] = useState<RunSummary[]>(() => loadRecentRuns());
+  const [recentRuns, setRecentRuns] = useState<RunSummary[]>(() => enterprise ? [] : loadRecentRuns());
   // 当前打开的历史记录，用于在侧边栏高亮
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -123,13 +129,14 @@ export default function App() {
   const canSubmit = draft.trim().length > 0 && !isStreaming;
 
   useEffect(() => {
+    if (enterprise) return;
     try {
-      const summaries = recentRuns.map(({ result, sql, ...summary }) => summary);
+      const summaries = recentRuns.map(({ result, resultContext, sql, ...summary }) => summary);
       window.localStorage.setItem(RUNS_STORAGE_KEY, JSON.stringify(summaries));
     } catch {
       // 本地历史只是增强体验，写入失败不影响主流程
     }
-  }, [recentRuns]);
+  }, [enterprise, recentRuns]);
 
   const refreshHistory = async () => {
     setHistoryStatus("loading");
@@ -251,16 +258,18 @@ export default function App() {
 
       if (event.type === "result") {
         setPendingParentHistoryId(null);
+        if (event.history_id) setActiveRunId(event.history_id);
         const summary = summarizeResult(event.data, event.truncated);
         patchAssistant(() => ({
           status: "done",
           content: summary,
           result: event.data,
+          resultContext: event.result_context,
           truncated: event.truncated,
           sql: event.sql,
           finishedAt: Date.now(),
         }));
-        patchRun({ status: "done", summary, rows: countResultRows(event.data), result: event.data, sql: event.sql });
+        patchRun({ status: "done", summary, rows: countResultRows(event.data), result: event.data, sql: event.sql, resultContext: event.result_context });
         return;
       }
 
@@ -345,6 +354,7 @@ export default function App() {
         createdAt: run.updatedAt,
         status: run.status === "running" ? "streaming" : run.status,
         result: run.result ?? undefined,
+        resultContext: run.resultContext,
         truncated: isTruncatedSummary(run.summary),
         sql: run.sql,
         query: run.query,
@@ -371,7 +381,12 @@ export default function App() {
     try {
       const history = await fetchQueryHistoryDetail(run.id, controller.signal);
       if (controller.signal.aborted || historyController.current !== controller) return;
-      showHistory({ ...historyToRun(history), result: history.result, sql: history.sql ?? undefined }, history.response);
+      showHistory({
+        ...historyToRun(history),
+        result: history.result,
+        resultContext: history.result_context ?? undefined,
+        sql: history.sql ?? undefined,
+      }, history.response);
     } catch (error) {
       if (controller.signal.aborted || historyController.current !== controller) return;
       setHistoryError({ run, message: error instanceof Error ? error.message : "历史详情加载失败，请重试。" });
@@ -401,6 +416,7 @@ export default function App() {
 
   const sidebarProps = {
     apiBaseUrl: API_BASE_URL,
+    allowAdmin,
     historyStatus,
     loadingHistoryId,
     isStreaming,
@@ -412,7 +428,7 @@ export default function App() {
   };
 
   return (
-    <div className="flex h-dvh overflow-hidden bg-white">
+    <div className={cn("flex overflow-hidden bg-white", enterprise ? "h-full" : "h-dvh")}>
       {/* 桌面端侧边栏 */}
       <aside className="hidden w-80 shrink-0 flex-col border-r border-slate-300 lg:flex">
         <Sidebar {...sidebarProps} />
@@ -494,7 +510,7 @@ export default function App() {
         {/* 对话与图表区域 */}
         <div className="min-h-0 flex-1 overflow-y-auto" ref={scrollRef}>
           {messages.length === 0 ? (
-            <EmptyState examples={examples} onUseExample={fillExample} />
+            <EmptyState examples={enterprise ? pilotExamples : examples} enterprise={enterprise} onUseExample={fillExample} />
           ) : (
             <div className="mx-auto w-full max-w-6xl px-3 py-6 sm:px-8">
               <div className="space-y-5">

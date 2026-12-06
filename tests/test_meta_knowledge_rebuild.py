@@ -17,6 +17,9 @@ from app.models.metric_info import MetricInfoMySQL
 from app.models.table_info import TableInfoMySQL
 from app.repositories.es.value_es_repository import ValueESRepository
 from app.repositories.mysql.meta.meta_mysql_repository import MetaMySQLRepository
+from app.repositories.mysql.meta.versioned_meta_repository import (
+    VersionedMetaRepository,
+)
 from app.repositories.qdrant.column_qdrant_repository import ColumnQdrantRepository
 from app.repositories.qdrant.metric_qdrant_repository import MetricQdrantRepository
 from app.services.meta_knowledge_service import MetaKnowledgeService
@@ -109,6 +112,63 @@ def make_service(tmp_path, monkeypatch):
         MetricQdrantRepository(qdrant),
     )
     return service, session, qdrant, engine
+
+
+def test_candidate_build_isolates_catalog_vector_and_value_indexes(
+    tmp_path, monkeypatch
+):
+    _, session, qdrant, engine = make_service(tmp_path, monkeypatch)
+    path = tmp_path / "meta.yaml"
+
+    class VersionWarehouse(Warehouse):
+        def __init__(self, sample):
+            self.sample = sample
+
+        async def get_column_values(self, table, column, limit=10):
+            return [self.sample]
+
+    async def build(version, metric_name, sample):
+        data = configured_data()
+        data["metrics"][0]["name"] = metric_name
+        path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+        columns = ColumnQdrantRepository(qdrant, version)
+        metrics = MetricQdrantRepository(qdrant, version)
+        values = ValueESRepository(None, tmp_path / "values.json", version=version)
+        meta = VersionedMetaRepository(AsyncSessionAdapter(session), version)
+        service = MetaKnowledgeService(
+            meta, VersionWarehouse(sample), columns, Embeddings(), values, metrics
+        )
+        counts = await service.build(path, full_replace=True)
+        assert counts == {
+            "tables": 1,
+            "columns": 1,
+            "metrics": 1,
+            "column_vectors": 2,
+            "metric_vectors": 2,
+            "values": 1,
+        }
+        return meta, metrics, values
+
+    async def exercise():
+        first_meta, first_metrics, first_values = await build(
+            "a" * 32, "旧销售额", "100"
+        )
+        next_meta, next_metrics, next_values = await build("b" * 32, "新销售额", "200")
+        assert (await first_meta.get_published_metrics())[0]["name"] == "旧销售额"
+        assert (await next_meta.get_published_metrics())[0]["name"] == "新销售额"
+        assert (await first_metrics.search([1.0, 0.0, 0.0]))[0].name == "旧销售额"
+        assert (await next_metrics.search([1.0, 0.0, 0.0]))[0].name == "新销售额"
+        assert (await first_values.search("100"))[0].value == "100"
+        assert (await next_values.search("200"))[0].value == "200"
+        assert session.scalars(select(TableInfoMySQL.id)).all() == ["obsolete"]
+        assert not (tmp_path / "values.json").exists()
+        await qdrant.close()
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        session.close()
+        engine.dispose()
 
 
 def test_full_rebuild_removes_deleted_metadata_and_empty_rebuild_clears_indexes(

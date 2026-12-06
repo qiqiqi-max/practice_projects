@@ -250,7 +250,10 @@ class _FakeSession:
         self.model = model
         self.deleted = None
 
-    async def get(self, _model_class, _history_id):
+    async def execute(self, _statement):
+        return self
+
+    def scalar_one_or_none(self):
         return self.model
 
     async def delete(self, model):
