@@ -143,7 +143,9 @@ def smoke(browser, width):
         composer = page.locator(".query-composer").bounding_box()
         content = page.locator(".workbench-scroll").bounding_box()
         assert content["y"] + content["height"] <= composer["y"]
-        assert 0 <= page.viewport_size["height"] - composer["y"] - composer["height"] <= 24
+        assert (
+            0 <= page.viewport_size["height"] - composer["y"] - composer["height"] <= 24
+        )
 
     expect(page.get_by_role("heading", name="示例查询")).to_be_visible()
     check_bottom_composer()
