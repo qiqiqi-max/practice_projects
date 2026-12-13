@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -24,6 +25,8 @@ class LocalEmbeddingClient:
         self._model: Any = None
         self._torch: Any = None
         self._load_lock = threading.RLock()
+        self._vectors: OrderedDict[str, list[float]] = OrderedDict()
+        self._capacity = 512
 
     def _load_model(self) -> None:
         """首次调用时加载模型，避免模块导入阶段占用大量内存。"""
@@ -63,6 +66,21 @@ class LocalEmbeddingClient:
                 )
 
     def _embed_sync(self, texts: list[str]) -> list[list[float]]:
+        # Scope vectors to this model instance. Never cache warehouse data.
+        with self._load_lock:
+            keys = list(dict.fromkeys(texts))
+            found = {key: self._vectors[key] for key in keys if key in self._vectors}
+            missing = [key for key in keys if key not in found]
+            if missing:
+                found.update(zip(missing, self._infer(missing), strict=True))
+            for key in keys:
+                self._vectors[key] = found[key]
+                self._vectors.move_to_end(key)
+            while len(self._vectors) > self._capacity:
+                self._vectors.popitem(last=False)
+            return [found[key].copy() for key in texts]
+
+    def _infer(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
 

@@ -166,7 +166,7 @@ class AdminSettingsService:
             raise HTTPException(422, "请填写模型地址与 API 密钥。")
         started = time.monotonic()
         try:
-            model = RequestsChatModel(**values, timeout=10)
+            model = RequestsChatModel(**values, timeout=10, max_retries=0)
             async with asyncio.timeout(12):
                 response = await model.ainvoke(
                     [HumanMessage(content="Reply with OK only.")]

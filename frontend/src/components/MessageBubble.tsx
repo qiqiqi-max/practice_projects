@@ -5,13 +5,14 @@
 import { Check, Copy, User } from "lucide-react";
 import { useCopy } from "../lib/browser";
 import { cn, formatTime } from "../lib/format";
-import type { ChatMessage } from "../types/agent";
+import { ResultActions, type ResultActionsProps } from "./ResultActions";
 import { ResultPanel } from "./ResultPanel";
 import { SqlBlock } from "./SqlBlock";
 import { StepRail } from "./StepRail";
 import { AssessmentReply } from "./AssessmentReply";
 
-export function MessageBubble({ message }: { message: ChatMessage }) {
+export function MessageBubble(props: ResultActionsProps) {
+  const {message} = props;
   const { copied, copy } = useCopy();
   const copyPrompt = () => void copy(message.content);
 
@@ -95,6 +96,7 @@ export function MessageBubble({ message }: { message: ChatMessage }) {
         />
       )}
 
+      {message.status==="done" && <ResultActions {...props}/>}
       {/* 失败时查看生成的 SQL */}
       {failedWithSql && (
         <details className="mt-2.5 rounded border border-slate-200 bg-slate-50">

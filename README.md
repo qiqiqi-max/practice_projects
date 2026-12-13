@@ -54,9 +54,12 @@
 
 ## 核心能力
 
+- 订单指标快查。支持按年度、季度、月份汇总 GMV、订单数、AOV 和销量，按地区或商品维度分析，支持同比环比及从已完成的结果继续分析。
+- 工作台支持收藏看板、排名与多指标图表、报表筛选排序分页、Excel 多工作表导出和结果反馈。管理台提供 SQL 示例审核、运行耗时和费用估算。默认 MySQL 数仓可搭配只读 SQLite 订单快照。详见 [订单指标与持续分析](docs/order-analysis.md)。
+
 - 问数前检查：核对真实表字段，数据不足时说明缺少的信息；问题含糊或指标口径未明确时先追问，并支持原会话补充和历史恢复。详见 [信息检查与追问](docs/query-answerability.md)。
 
-- 问数评测：基于教学数仓的 24 道样本覆盖结果、追问和数据不足，可独立运行真实模型评测。查询日志记录节点耗时、模型用量和 SQL 修正次数。详见 [问数评测与耗时](docs/query-evaluation.md)。
+- 问数评测：基于教学数仓的 24 道基础题覆盖结果、追问和数据不足，另有 196 道订单指标回归题，可独立运行真实模型评测。查询日志记录节点耗时、模型用量和 SQL 修正次数。详见 [问数评测与耗时](docs/query-evaluation.md)。
 
 - 后台管理: 独立 `/#/admin` 管理台，支持数据源/模型配置与测试、表字段和指标维护、知识库构建、查询筛选与操作审计。详见 [后台管理台](docs/admin-console.md)。
 
@@ -210,4 +213,4 @@ Navicat 里直接连本机 `3306` 就能看到这两个库。
 
 从侧栏可进入后台管理台。数据源和模型配置保存后需要重启后端，元数据通过候选构建和发布生效。试点使用单个后端工作进程。
 
-验证命令为 `uv run pytest -q`、`uv run ruff check .`、`uv run ruff format --check .`。前端在 `frontend` 目录执行 `pnpm lint` 和 `pnpm build`。企业试点验收见 [双部门问数试点](docs/enterprise-pilot.md)。
+验证命令为 `uv run pytest -q`、`uv run ruff check .`、`uv run ruff format --check .`。前端在 `frontend` 目录执行 `pnpm lint`、`pnpm test` 和 `pnpm build`。企业试点验收见 [双部门问数试点](docs/enterprise-pilot.md)。

@@ -27,6 +27,7 @@ from app.clients.qdrant_client_manager import qdrant_client_manager
 from app.conf.app_config import app_config
 from app.core.log import logger
 from app.core.maintenance import maintenance
+from app.core.operations import operations
 from app.models.query_history import QueryHistoryMySQL
 from app.repositories.mysql.meta.query_history_repository import (
     QueryHistoryRepository,
@@ -189,11 +190,12 @@ async def queries(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
     q: Annotated[str, Query(max_length=200)] = "",
+    review: Literal["", "positive", "negative", "approved"] = "",
     status: Literal[
         "", "running", "done", "error", "stopped", "clarify", "unsupported"
     ] = "",
 ):
-    return await list_queries(session, page, page_size, q, status)
+    return await list_queries(session, page, page_size, q, status, review)
 
 
 @admin_router.get("/queries/{history_id}", response_model=QueryHistoryItem)
@@ -207,6 +209,24 @@ async def query_detail(
     if detail is None:
         raise HTTPException(404, "查询记录不存在。")
     return QueryHistoryItem.model_validate(detail, from_attributes=True)
+
+
+@admin_router.put("/queries/{history_id}/approval")
+async def approve_example(
+    history_id: str,
+    approved: bool,
+    repository: Annotated[
+        QueryHistoryRepository, Depends(get_legacy_history_repository)
+    ],
+):
+    if not await repository.review(history_id, approved=approved):
+        raise HTTPException(
+            409, "仅可审核带有知识库版本、SQL 且没有负面反馈的本地默认数仓结果。"
+        )
+    audit.record(
+        "example.review", "done", "批准 SQL 示例" if approved else "撤回 SQL 示例"
+    )
+    return {"approved": approved}
 
 
 @admin_router.delete("/queries/{history_id}", status_code=204)
@@ -333,6 +353,7 @@ async def overview():
             "metrics": len(metadata["metrics"]),
             "queries": total,
         },
+        "operations": operations.snapshot(),
         "query_status": query_status,
         "services": services,
         "knowledge": {

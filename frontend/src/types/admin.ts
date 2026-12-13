@@ -42,6 +42,12 @@ export type ReleaseStatus = {
   available: boolean;
   versions: KnowledgeRelease[];
 };
-export type Overview = { mode: "local"; demo_mode: boolean; maintenance: { building: boolean; blocked: boolean; active_queries: number }; counts: { tables: number; columns: number; metrics: number; queries: number }; query_status: Record<string, number>; services: { name: string; status: "ready" | "error" | "unconfigured"; message: string }[]; knowledge: Pick<Metadata, "revision" | "built_revision" | "active_version" | "dirty">; restart_required: boolean };
+export type Operations = {
+  samples:number; p50:number|null; p95:number|null; paths:Record<string,number>; outcomes:Record<string,number>;
+  model_calls:number; model_errors:number; attempts:number; retries:number; usage_calls:number;
+  tokens:{input_tokens:number;output_tokens:number};cost_cny:number|null;examples:number;validated:number;
+  first_pass:number; recovered:number; corrected:number;
+};
+export type Overview = { operations?: Operations; mode: "local"; demo_mode: boolean; maintenance: { building: boolean; blocked: boolean; active_queries: number }; counts: { tables: number; columns: number; metrics: number; queries: number }; query_status: Record<string, number>; services: { name: string; status: "ready" | "error" | "unconfigured"; message: string }[]; knowledge: Pick<Metadata, "revision" | "built_revision" | "active_version" | "dirty">; restart_required: boolean };
 export type QueryPage = { items: QueryHistorySummary[]; total: number; page: number; page_size: number };
 export type AuditEntry = { id: string; at: string; action: string; status: string; message: string };

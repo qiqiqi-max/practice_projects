@@ -50,7 +50,7 @@ def _date_id(day: date) -> int:
     return day.year * 10000 + day.month * 100 + day.day
 
 
-def _period_bounds(match: re.Match) -> tuple[int, int]:
+def period_bounds(match: re.Match) -> tuple[int, int]:
     year, quarter_cn, quarter_en, month = match.groups()
     year = int(year)
     quarter = quarter_cn or quarter_en
@@ -86,7 +86,7 @@ def parse_regional_question(statements: list[str]) -> RegionalPlan:
         "",
     )
     try:
-        periods = {_period_bounds(match) for match in PERIOD.finditer(most_recent)}
+        periods = {period_bounds(match) for match in PERIOD.finditer(most_recent)}
     except ValueError:
         periods = set()
     if len(periods) != 1:

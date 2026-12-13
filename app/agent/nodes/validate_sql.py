@@ -55,7 +55,9 @@ async def validate_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]
                     column_types=column_types,
                 )
             # validate 内部使用 explain <sql>，只关心数据库能否成功解析这条 SQL
-            await dw_mysql_repository.validate(sql)
+            estimate = await dw_mysql_repository.validate(sql)
+            if metrics := runtime.context.get("query_metrics"):
+                metrics.estimated_rows = estimate if isinstance(estimate, int) else None
             writer({"type": "progress", "step": step, "status": "success"})
             logger.info("SQL语法正确")
             attempts = [

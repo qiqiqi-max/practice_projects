@@ -29,6 +29,7 @@ import {
 import type { ResultContext } from "../types/agent";
 import { ResultChart } from "./ResultChart";
 import { ResultTable } from "./ResultTable";
+import { exportExcel } from "../lib/workbook";
 import { SqlBlock } from "./SqlBlock";
 
 type Tab = "overview" | "table" | "sql";
@@ -80,6 +81,9 @@ export function ResultPanel({ data, truncated = false, sql, query = "", resultCo
     { id: "sql", label: "执行 SQL", icon: Code },
   ];
 
+  const [showAll,setShowAll] = useState(false);
+  const changes = resultContext?.comparisons ?? [];
+  const [excelError,setExcelError]=useState(false);
   const onCopy = () =>
     void copy(tab === "sql" ? (sql ?? "") : toTsv(rows, columns.map((c) => c.name)));
 
@@ -120,8 +124,13 @@ export function ResultPanel({ data, truncated = false, sql, query = "", resultCo
           })}
         </div>
 
+        {excelError && <span className="text-sm text-rose-700" role="alert">Excel 导出失败，请重试。</span>}
         {/* 右侧动作工具 */}
         <div className="flex flex-wrap items-center gap-2 text-sm">
+          <button className="rounded border bg-white px-3 py-2 disabled:opacity-50" disabled={!rows.length} onClick={()=>{
+            setExcelError(false);
+            void exportExcel(rows,query,resultContext,truncated).catch(()=>setExcelError(true));
+          }}>导出 Excel</button>
           <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600 border border-slate-200">
             {rows.length} 行结果
           </span>
@@ -154,10 +163,30 @@ export function ResultPanel({ data, truncated = false, sql, query = "", resultCo
         </div>
       </div>
 
+      {changes.length>0 && !truncated && <section aria-label="期间对比" className="border-b p-3">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {changes.slice(0,showAll?changes.length:6).map((change,index)=>
+            <article key={index} className="rounded-lg border bg-slate-50 p-3 text-sm">
+              <p className="font-medium text-slate-600">{change.group} {change.metric} · {resultContext?.analysis?.comparison}</p>
+              <strong className={cn("my-1 block text-xl tabular-nums",change.rate == null?"text-slate-600":change.rate<0?"text-rose-700":"text-teal-700")}>
+                {change.rate==null?"不可比":(change.rate>0?"+":"")+change.rate.toFixed(2)+"%"}
+              </strong>
+              <p>本期 {change.current??"—"} · 基期 {change.previous??"—"}</p>
+            </article>
+          )}
+        </div>
+        {changes.length>6 && <button className="mt-2 text-sm text-brand-700" onClick={()=>setShowAll(!showAll)}>{showAll?"收起对比":"展开全部 "+changes.length+" 项"}</button>}
+      </section>}
+      {!!resultContext?.insights?.length && !truncated && <div className="space-y-1 border-b border-teal-100 bg-teal-50/50 px-4 py-3 text-sm text-teal-950">
+        <strong>数据洞察</strong>
+        {resultContext.insights.map((note,index)=><p key={index}>{note}</p>)}
+      </div>}
       {resultContext && (resultContext.metrics.length > 0 || resultContext.date_filters.length > 0 || resultContext.knowledge_version) && (
         <details className="border-b border-slate-200 bg-slate-50/60 px-3 py-2 text-sm text-slate-700">
           <summary className="cursor-pointer font-medium">指标口径与日期筛选</summary>
           <div className="mt-2 space-y-2">
+            {resultContext.source && <p>数据源 · {resultContext.source === "default" ? "默认数仓" : resultContext.source}</p>}
+            {resultContext.estimated_rows != null && <p>EXPLAIN 各步骤预估行数合计 · {resultContext.estimated_rows.toLocaleString()}</p>}
             {resultContext.department && <p>数据范围 · {resultContext.department}</p>}
             {resultContext.knowledge_version && <p>知识库版本 · <code title={resultContext.knowledge_version}>{resultContext.knowledge_version === "legacy" ? "初始知识库" : resultContext.knowledge_version.slice(0, 12)}</code></p>}
             {resultContext.metrics.map((metric) => (

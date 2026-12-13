@@ -23,5 +23,5 @@ async def fail_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]):
     runtime.stream_writer(
         {"type": "error", "message": message, "sql": state.get("sql")}
     )
-    logger.error("SQL 校验达到最大修正次数：{}", message)
+    logger.error("SQL 校验未通过，停止执行：{}", message)
     return {"error": message}

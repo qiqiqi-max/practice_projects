@@ -11,8 +11,10 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.agent.llm import llm
 from app.clients.embedding_client_manager import embedding_client_manager
 from app.clients.es_client_manager import es_client_manager
+from app.clients.model_http import model_lifespan
 from app.clients.mysql_client_manager import (
     dw_mysql_client_manager,
     meta_mysql_client_manager,
@@ -154,7 +156,11 @@ async def _run_lifespan(app: FastAPI):
 
     # yield 之前是启动逻辑，yield 之后是关闭逻辑；中间阶段由 FastAPI 正常处理请求
     try:
-        yield
+        if app_config.demo_mode:
+            yield
+        else:
+            async with model_lifespan(llm, llm.create_client()):
+                yield
     finally:
         await knowledge_service.close()
         # 即使服务取消也释放应用资源。

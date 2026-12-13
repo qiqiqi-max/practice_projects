@@ -18,7 +18,9 @@ from app.agent.context import DataAgentContext
 from app.agent.graph import graph
 from app.agent.state import DataAgentState
 from app.clients.embedding_client import EmbeddingClient
+from app.clients.model_http import MODEL_MESSAGES
 from app.core.log import logger
+from app.core.operations import operations
 from app.core.query_access import QueryAccess
 from app.core.query_metrics import QueryMetrics
 from app.repositories.es.value_es_repository import ValueESRepository
@@ -70,6 +72,7 @@ class QueryService:
         self.demo_mode = demo_mode
         self.access = access
         self.knowledge_version = knowledge_version
+        self.source = "default"
 
     async def prepare_clarification(self, parent_history_id: str, answer: str) -> dict:
         history = await self.query_history_repository.get_by_id(parent_history_id)
@@ -101,18 +104,14 @@ class QueryService:
                         await self._mark_interrupted(history_id)
                     raise
         finally:
-            logger.info(
-                "query_metrics {}",
-                json.dumps(
-                    metrics.report(
-                        history_id,
-                        demo=self.demo_mode,
-                        enterprise=self.access is not None,
-                        knowledge_version=self.knowledge_version,
-                    ),
-                    ensure_ascii=False,
-                ),
+            report = metrics.report(
+                history_id,
+                demo=self.demo_mode,
+                enterprise=self.access is not None,
+                knowledge_version=self.knowledge_version,
             )
+            operations.record(report)
+            logger.info("query_metrics {}", json.dumps(report, ensure_ascii=False))
 
     async def _mark_interrupted(self, history_id: str):
         """在取消状态下把运行记录标记为已停止，失败时交给启动清理兜底"""
@@ -138,19 +137,6 @@ class QueryService:
     ):
         """按运行模式执行问数链路，并逐段产出 SSE 消息"""
 
-        if self.demo_mode and self.access is None:
-            async for chunk in run_demo_query(
-                query=query,
-                history_id=history_id,
-                query_history_repository=self.query_history_repository,
-                dw_mysql_repository=self.dw_mysql_repository,
-                metrics=metrics,
-                meta_mysql_repository=self.meta_mysql_repository,
-                knowledge_version=self.knowledge_version,
-            ):
-                yield chunk
-            return
-
         # State 只放会被图节点读写和合并的业务数据，外部工具对象不塞进 State
         input_context = clarification_context or {"original_query": query, "turns": []}
         state = DataAgentState(query=query, clarification_context=input_context)
@@ -164,10 +150,34 @@ class QueryService:
             dw_mysql_repository=self.dw_mysql_repository,
             query_metrics=metrics,
         )
-        has_result = False
-        has_error = False
-        has_response = False
+        if (
+            self.access is None
+            and self.source == "default"
+            and self.knowledge_version
+            and hasattr(self.query_history_repository, "approved_examples")
+        ):
+            context["approved_examples"] = lambda: (
+                self.query_history_repository.approved_examples(self.knowledge_version)
+            )
         try:
+            if self.demo_mode and self.access is None:
+                demo_events = run_demo_query(
+                    query=query,
+                    history_id=history_id,
+                    query_history_repository=self.query_history_repository,
+                    dw_mysql_repository=self.dw_mysql_repository,
+                    metrics=metrics,
+                    meta_mysql_repository=self.meta_mysql_repository,
+                    knowledge_version=self.knowledge_version,
+                )
+                async with (
+                    asyncio.timeout(QUERY_TIMEOUT_SECONDS),
+                    aclosing(demo_events),
+                ):
+                    async for chunk in demo_events:
+                        yield chunk
+                return
+
             if self.access is not None:
                 statements = [
                     input_context["original_query"],
@@ -195,7 +205,6 @@ class QueryService:
                     if chunk.get("type") == "assessment":
                         if chunk.get("status") not in {"clarify", "unsupported"}:
                             raise ValueError("问数检查返回了无效的业务回复")
-                        has_response = True
                         chunk = {**chunk, "history_id": history_id}
                         await self.query_history_repository.mark_response(
                             history_id,
@@ -203,7 +212,6 @@ class QueryService:
                         )
                         metrics.outcome = chunk["status"]
                     elif chunk.get("type") == "result":
-                        has_result = True
                         if self.knowledge_version is not None:
                             chunk = {
                                 **chunk,
@@ -212,6 +220,8 @@ class QueryService:
                                     "date_filters": [],
                                     **(chunk.get("result_context") or {}),
                                     "knowledge_version": self.knowledge_version,
+                                    "source": self.source,
+                                    "estimated_rows": metrics.estimated_rows,
                                 },
                             }
                         data = chunk.get("data")
@@ -227,10 +237,12 @@ class QueryService:
                             result_context=chunk.get("result_context"),
                         )
                         metrics.outcome = "result"
-                        if self.access is not None:
+                        if (
+                            self.access is not None
+                            or self.knowledge_version is not None
+                        ):
                             chunk = {**chunk, "history_id": history_id}
                     elif chunk.get("type") == "error":
-                        has_error = True
                         await self.query_history_repository.mark_error(
                             history_id,
                             str(chunk.get("message", "查询失败")),
@@ -240,17 +252,23 @@ class QueryService:
 
                     # SSE 要求每条消息以 data: 开头，并以两个换行符结束
                     yield f"data: {json.dumps(chunk, ensure_ascii=False, default=str)}\n\n"
+                    if chunk.get("type") in {"assessment", "result", "error"}:
+                        return
 
-            if not has_result and not has_error and not has_response:
-                message = "流程结束但未返回查询结果"
-                await self.query_history_repository.mark_error(history_id, message)
-                metrics.outcome = "error"
-                error = {"type": "error", "message": message}
-                yield f"data: {json.dumps(error, ensure_ascii=False)}\n\n"
+            message = "流程结束但未返回查询结果"
+            await self.query_history_repository.mark_error(history_id, message)
+            metrics.outcome = "error"
+            error = {"type": "error", "message": message}
+            yield f"data: {json.dumps(error, ensure_ascii=False)}\n\n"
         except Exception as e:
-            # 真实模式下保留原始错误，不自动降级到演示模式。
+            # 终止事件已持久化并发出，流清理失败不能覆盖它。
+            if metrics.outcome is not None:
+                logger.warning("问数流收尾失败 ({})", type(e).__name__)
+                return
             # asyncio 超时异常没有文本，需要单独给出可读的提示
+            code = None
             if isinstance(e, TimeoutError):
+                code = "query_timeout"
                 metrics.outcome = "timeout"
                 message = (
                     f"查询超时（超过 {QUERY_TIMEOUT_SECONDS} 秒），请缩小查询范围后重试"
@@ -260,8 +278,13 @@ class QueryService:
                 if self.access is not None:
                     logger.warning("企业问数处理失败 ({})", type(e).__name__)
                     message = "试点查询暂时不可用，请联系管理员。"
+                elif metrics.model_error_type:
+                    code = metrics.model_error_type
+                    message = MODEL_MESSAGES[code]
                 else:
                     message = str(e) or type(e).__name__
             await self.query_history_repository.mark_error(history_id, message)
             error = {"type": "error", "message": message}
+            if code:
+                error["code"] = code
             yield f"data: {json.dumps(error, ensure_ascii=False, default=str)}\n\n"

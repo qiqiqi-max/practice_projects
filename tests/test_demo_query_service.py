@@ -81,9 +81,8 @@ def test_demo_result_explains_calculation_and_applied_date():
                 "统计 2025 年 1 月 AOV", "id", history, Warehouse()
             )
         ]
-        return next(
-            chunk for chunk in chunks if chunk["type"] == "result"
-        ), history.saved
+        assert chunks[-1]["type"] == "result"
+        return chunks[-1], history.saved
 
     result, saved = asyncio.run(run())
     context = result["result_context"]

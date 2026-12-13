@@ -21,8 +21,16 @@ class QueryMetrics(AsyncCallbackHandler):
         self.started = time.perf_counter()
         self.phases: dict[str, list[float]] = defaultdict(list)
         self.outcome: str | None = None
+        self.example_count = 0
+        self.estimated_rows = None
+        self.query_path = "graph"
         self.model_calls = 0
         self.model_errors = 0
+        self.model_http_attempts = 0
+        self.model_retries = 0
+        self.model_retry_wait_ms = 0.0
+        self.model_queue_wait_ms = 0.0
+        self.model_error_type: str | None = None
         self.usage_calls = 0
         self.tokens = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
 
@@ -65,12 +73,24 @@ class QueryMetrics(AsyncCallbackHandler):
             "history_id": history_id,
             "knowledge_version": knowledge_version,
             "mode": "enterprise" if enterprise else "demo" if demo else "full",
+            "estimated_rows": self.estimated_rows,
+            "example_count": self.example_count,
+            "query_path": "regional"
+            if enterprise
+            else "demo"
+            if demo
+            else self.query_path,
             "outcome": self.outcome or "error",
             "elapsed_ms": round((time.perf_counter() - self.started) * 1000, 2),
             "phase_ms": dict(self.phases),
             "sql_corrections": len(self.phases.get("correct_sql", [])),
             "model_calls": self.model_calls,
             "model_errors": self.model_errors,
+            "model_http_attempts": self.model_http_attempts,
+            "model_retries": self.model_retries,
+            "model_retry_wait_ms": round(self.model_retry_wait_ms, 2),
+            "model_queue_wait_ms": round(self.model_queue_wait_ms, 2),
+            "model_error_type": self.model_error_type,
             "usage_reported_calls": self.usage_calls,
             "tokens": self.tokens if self.usage_calls else None,
         }

@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from app.agent.context import DataAgentContext
 from app.agent.llm import llm
+from app.agent.metric_query import compile_metric_query
 from app.agent.query_assessment import (
     QueryAssessment,
     validate_assessment,
@@ -48,7 +49,24 @@ async def assess_query(state: DataAgentState, runtime: Runtime[DataAgentContext]
             context["original_query"],
             *(turn["answer"] for turn in context["turns"]),
         ]
-        if not catalog["tables"]:
+        if not context.get("turns") and (
+            fast := compile_metric_query(state["query"], today, catalog)
+        ):
+            if metrics:
+                metrics.query_path = "template"
+            writer({"type": "progress", "step": step, "status": "success"})
+            writer(
+                {"type": "progress", "step": "按已发布指标生成SQL", "status": "success"}
+            )
+            return {**fast, "query_catalog": catalog, "date_info": date_info}
+        if getattr(runtime.context["dw_mysql_repository"], "template_only", False):
+            assessment = QueryAssessment(
+                status="unsupported",
+                reason="missing_data",
+                message="本地快照仅支持明确年月或季度的订单指标，请核对快照字段和问题，例如「统计2025年1月各大区的GMV」。",
+                missing_information=["可核验的订单指标和时间范围"],
+            )
+        elif not catalog["tables"]:
             assessment = QueryAssessment(
                 status="unsupported",
                 reason="missing_data",

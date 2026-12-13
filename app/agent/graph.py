@@ -50,6 +50,8 @@ def route_after_validation(state: DataAgentState) -> str:
     """根据校验结果和已修正次数选择执行、修正或最终失败分支。"""
     if state.get("error") is None:
         return "run_sql"
+    if state.get("analysis_spec"):
+        return "fail_sql"
     if state.get("sql_retry_count", 0) < MAX_SQL_CORRECTIONS:
         return "correct_sql"
     return "fail_sql"
@@ -94,9 +96,13 @@ graph_builder.add_edge(START, "assess_query")
 graph_builder.add_conditional_edges(
     "assess_query",
     lambda state: (
-        "extract_keywords" if state["assessment"]["status"] == "ready" else END
+        "validate_sql"
+        if state.get("analysis_spec")
+        else "extract_keywords"
+        if state["assessment"]["status"] == "ready"
+        else END
     ),
-    {"extract_keywords": "extract_keywords", END: END},
+    {"validate_sql": "validate_sql", "extract_keywords": "extract_keywords", END: END},
 )
 
 # 关键词抽取后并行进入三类召回，分别面向字段 字段值和业务指标

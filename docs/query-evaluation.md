@@ -2,6 +2,12 @@
 
 评测使用 `sql/dw.sql` 自带的教学数据。24 道样本包括 17 道带参考 SQL 和预期行的查询、4 道应追问的问题，以及 3 道应说明数据不足的问题。查询题覆盖订单金额、去重订单数、跨表分组、时间边界、空结果和空值。默认测试用内存数据库核对参考 SQL 和预期行。
 
+## 离线订单评测
+
+在仓库根目录执行 `uv run --no-sync python -m app.scripts.metric_benchmark`。脚本加载教学数据到内存 SQLite，使用当前指标目录和实际 LangGraph 工作流，在调用模型之前拦截并判失败。196 道回归题由 7 个时间段、4 个指标、7 种分组或筛选组成。标准 SQL 使用独立写出的聚合表达式与闭区间边界，待测路径使用已发布公式与半开区间。检查结果行、列顺序和数值，也核对是否走模板路径。保留原 24 道题为默认 API 评测集；完整模式命令加 `--extended` 时共运行 220 道。
+
+离线 P50/P95 只包含图执行时间，排除模型、HTTP、真实 MySQL 和历史写入。该题集衡量明确订单查询的回归情况，开放问题的总体正确率应按基础题与不同业务类别分别报告。
+
 ## 完整模式评测
 
 在使用这份教学数据和已重建知识库的完整模式后端启动后，运行：
@@ -20,14 +26,28 @@ uv run python -m app.scripts.evaluate_queries --base-url http://127.0.0.1:8001
 
 | 字段 | 含义 |
 | --- | --- |
+| `query_path` | 查询路径，分别为 template、graph、regional 或 demo |
+| `example_count` | 生成 SQL 时引用的已审核示例数 |
+| `estimated_rows` | MySQL EXPLAIN 各步骤预估行数之和，未提供时为空 |
 | `elapsed_ms` | 整次问数的服务端耗时 |
 | `phase_ms` | 每个节点的耗时列表，重复的校验和纠错分别记录 |
 | `catalog_read` / `schema_read` | 预检中的元数据目录、真实数仓结构读取耗时，包含在 `assess_query` 内 |
 | `sql_corrections` | 本次进入 SQL 修正节点的次数 |
 | `model_calls` / `model_errors` | 大模型调用及调用失败次数 |
+| `model_http_attempts` / `model_retries` | 模型 HTTP 请求尝试次数（含重试）和实际发起的重试次数。原有 `model_calls` 仍按逻辑调用计数 |
+| `model_retry_wait_ms` / `model_queue_wait_ms` | 模型退避等待和并发排队的累计毫秒数，并行调用的耗时可能重叠 |
+| `model_error_type` | 最终的模型请求失败分类，重试成功时为空 |
 | `tokens` / `usage_reported_calls` | 上游返回的 Token 用量汇总及用量覆盖的调用数。上游未报告用量时 `tokens` 为空 |
 
 对比同一模式下的多次请求，先看总耗时与各阶段的 P95，再决定优化方向。评估目录缓存时，单独比较目录和表结构读取耗时，并确认知识库发布与表结构变更可以正确使缓存失效。
+
+## 超时与重试
+
+问数工作流的总时限为 120 秒，包括并发排队和重试。浏览器等待 135 秒。收到首个 `result`、`assessment` 或 `error` 即结束，提前断流时可刷新历史确认查询是否已完成。
+
+每个应用实例最多同时发送 5 个问数模型请求。连接建立失败、临时 429 和 502/503/504 最多重试两次，默认等待 1 秒和 2 秒并加少量随机延迟。优先采用有效的 `Retry-After`，超过 10 秒时直接返回错误。额度耗尽、读取超时和后台连接测试均不重试。重试可能产生额外的上游用量。
+
+SSE 错误事件保留 `message`，可选 `code` 包括 `query_timeout`、`model_timeout`、`model_quota`、`model_rate_limit`、`model_config` 和 `model_unavailable`。企业模式隐藏上游错误详情。
 
 ## 2026 年 12 月 6 日基线
 

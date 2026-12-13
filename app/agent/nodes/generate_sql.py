@@ -11,6 +11,7 @@ from langchain_core.prompts import PromptTemplate
 from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
+from app.agent.examples import rank_examples
 from app.agent.llm import llm
 from app.agent.query_assessment import confirmed_plan
 from app.agent.sql_utils import clean_llm_sql
@@ -37,6 +38,15 @@ async def generate_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]
         db_info = state["db_info"]
         query = state["query"]
 
+        plan = confirmed_plan(assessment, state["query_catalog"])
+        if any(item.get("formula") for item in plan["metrics"]) and (
+            fetch := runtime.context.get("approved_examples")
+        ):
+            examples = rank_examples(await fetch(), plan, table_infos)
+            if examples:
+                plan["approved_sql_patterns"] = examples
+                if metrics := runtime.context.get("query_metrics"):
+                    metrics.example_count = len(examples)
         prompt = PromptTemplate(
             template=load_prompt("generate_sql"),
             input_variables=[
@@ -65,7 +75,7 @@ async def generate_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]
                 "db_info": yaml.dump(db_info, allow_unicode=True, sort_keys=False),
                 "query": query,
                 "confirmed_plan": yaml.dump(
-                    confirmed_plan(assessment, state["query_catalog"]),
+                    plan,
                     allow_unicode=True,
                     sort_keys=False,
                 ),

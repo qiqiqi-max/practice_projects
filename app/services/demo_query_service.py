@@ -794,17 +794,17 @@ async def run_demo_query(
         )
         if metrics:
             metrics.outcome = "result"
+        yield writer({"type": "progress", "step": step, "status": "success"})
         yield writer(
             {
                 "type": "result",
+                "history_id": history_id,
                 "data": result,
                 "truncated": truncated,
                 "sql": sql,
                 "result_context": context,
             }
         )
-
-        yield writer({"type": "progress", "step": step, "status": "success"})
     except Exception as exc:
         if metrics:
             metrics.outcome = "error"

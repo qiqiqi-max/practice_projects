@@ -153,6 +153,7 @@ def _positive(value: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", required=True, help="教学数仓的完整模式 API 地址")
+    parser.add_argument("--extended", action="store_true", help="增加 196 道订单指标题")
     parser.add_argument("--case", action="append", help="指定样本 ID，可重复")
     parser.add_argument(
         "--concurrency", type=_positive, default=1, help="最大并行请求数"
@@ -167,6 +168,10 @@ def main() -> int:
     if args.metrics_log and not args.metrics_log.is_file():
         parser.error("阶段耗时日志文件不存在")
     cases = load_cases()
+    if args.extended:
+        from app.scripts.metric_benchmark import extended_cases
+
+        cases.extend(extended_cases())
     if args.case:
         unknown = set(args.case) - {case["id"] for case in cases}
         if unknown:
@@ -220,6 +225,13 @@ def main() -> int:
         summary["model_calls"] = sum(
             report["model_calls"] for report in reports.values()
         )
+        from app.core.operations import Operations
+
+        dashboard = Operations(capacity=len(reports))
+        for report in reports.values():
+            if report.get("elapsed_ms") is not None:
+                dashboard.record(report)
+        summary["operations"] = dashboard.snapshot()
         incomplete_profile = len(reports) != len(runs)
     print(json.dumps(summary, ensure_ascii=False))
     return int(

@@ -43,8 +43,9 @@ export const adminApi = {
   releases: (signal?: AbortSignal) => request<ReleaseStatus>("/releases", { signal }),
   activateRelease: (version: string, expectedActive: string, expectedEpoch: number) => request<ReleaseStatus>(`/releases/${encodeURIComponent(version)}/activate`, { method: "POST", body: { expected_active: expectedActive, expected_epoch: expectedEpoch }, timeout: 35_000 }),
   rollbackRelease: (expectedActive: string, expectedEpoch: number) => request<ReleaseStatus>("/releases/rollback", { method: "POST", body: { expected_active: expectedActive, expected_epoch: expectedEpoch }, timeout: 35_000 }),
-  queries: (page: number, q: string, status: string, signal?: AbortSignal) => request<QueryPage>(`/queries?${new URLSearchParams({ page: String(page), page_size: "20", q, status })}`, { signal }),
+  queries: (page: number, q: string, status: string, review:string, signal?: AbortSignal) => request<QueryPage>(`/queries?${new URLSearchParams({ page: String(page), page_size: "20", q, status, review })}`, { signal }),
   query: (id: string, signal?: AbortSignal) => request<QueryHistoryItem>(`/queries/${encodeURIComponent(id)}`, { signal }),
+  approve: (id:string, approved:boolean) => request<{approved:boolean}>(`/queries/${encodeURIComponent(id)}/approval?approved=${approved}`,{method:"PUT",body:{}}),
   deleteQuery: (id: string) => request<void>(`/queries/${encodeURIComponent(id)}`, { method: "DELETE" }),
   audit: (signal?: AbortSignal) => request<{ items: AuditEntry[] }>("/audit?limit=50", { signal }),
 };

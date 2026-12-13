@@ -185,7 +185,14 @@ class DWMySQLRepository:
     async def validate(self, sql: str):
         """用 EXPLAIN 让数据库提前解析 SQL，发现语法 表名 字段名等错误"""
         sql = f"explain {self._ensure_read_only(sql)}"
-        await self.session.execute(text(sql))
+        result = await self.session.execute(text(sql))
+        if result is not None:
+            estimates = [
+                int(row["rows"])
+                for row in result.mappings()
+                if row.get("rows") is not None
+            ]
+            return sum(estimates) if estimates else None
 
     async def run(self, sql: str) -> tuple[list[dict], bool]:
         """执行最终 SQL，返回字典列表形式的结果行，以及结果是否被行数上限截断"""

@@ -1,0 +1,78 @@
+"""Read-only local order snapshots. Only server-compiled metric queries may run."""
+
+import asyncio
+import re
+import sqlite3
+import time
+from contextlib import closing
+
+from app.conf.app_config import app_config, resolve_project_path
+from app.repositories.mysql.dw.dw_mysql_repository import DWMySQLRepository
+
+
+def local_sources():
+    folder = resolve_project_path(app_config.local_data_dir) / "sources"
+    return {
+        path.stem: path
+        for path in sorted(folder.glob("*.sqlite"))
+        if path.is_file()
+        and not path.is_symlink()
+        and path.stem != "default"
+        and re.fullmatch(r"[\w-]{1,48}", path.stem)
+    }
+
+
+class SnapshotWarehouse:
+    template_only = True
+
+    def __init__(self, path):
+        self.path = path
+        self.schema = {}
+        self.keys = {}
+
+    def _read(self, operation):
+        with closing(
+            sqlite3.connect(
+                self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=3
+            )
+        ) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA trusted_schema=OFF")
+            deadline = time.monotonic() + 30
+            db.set_progress_handler(lambda: int(time.monotonic() > deadline), 10000)
+            return operation(db)
+
+    async def get_schema_columns(self):
+        def inspect(db):
+            for table in ("fact_order", "dim_region", "dim_product"):
+                cols = db.execute(f"PRAGMA table_info({table})").fetchall()
+                self.schema[table] = {row["name"]: row["type"] for row in cols}
+                primary = tuple(row["name"] for row in cols if row["pk"])
+                self.keys[table] = [primary] if primary else []
+            return self.schema
+
+        return await asyncio.to_thread(self._read, inspect)
+
+    async def get_join_schema(self):
+        return self.keys, {
+            (table, col): (kind.lower(), None)
+            for table, cols in self.schema.items()
+            for col, kind in cols.items()
+        }
+
+    @staticmethod
+    def _sql(sql):
+        statement = DWMySQLRepository._parse_read_only(sql)
+        return statement.sql(dialect="sqlite")
+
+    async def validate(self, sql):
+        await asyncio.to_thread(
+            self._read, lambda db: db.execute("EXPLAIN " + self._sql(sql)).fetchone()
+        )
+
+    async def run(self, sql):
+        limit = DWMySQLRepository.MAX_RESULT_ROWS
+        rows = await asyncio.to_thread(
+            self._read, lambda db: db.execute(self._sql(sql)).fetchmany(limit + 1)
+        )
+        return [dict(row) for row in rows[:limit]], len(rows) > limit

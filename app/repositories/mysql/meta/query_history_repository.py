@@ -168,6 +168,67 @@ class QueryHistoryRepository:
             await self.session.rollback()
             raise
 
+    async def review(
+        self,
+        history_id: str,
+        *,
+        helpful: bool | None = None,
+        approved: bool | None = None,
+    ):
+        row = (
+            await self.session.execute(
+                select(QueryHistoryMySQL)
+                .where(
+                    QueryHistoryMySQL.id == history_id,
+                    *history_scope_filters(self.access),
+                )
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if not row or row.status != "done":
+            return False
+        context = {"metrics": [], "date_filters": [], **(row.result_context or {})}
+        if helpful is not None:
+            context["helpful"] = helpful
+            if not helpful:
+                context["approved"] = False
+        if approved is not None:
+            if self.access or (
+                approved
+                and (
+                    not row.sql
+                    or not context.get("knowledge_version")
+                    or context.get("source", "default") != "default"
+                    or context.get("helpful") is False
+                )
+            ):
+                return False
+            context["approved"] = approved
+        row.result_context = context
+        await self.session.commit()
+        return True
+
+    async def approved_examples(self, version: str):
+        if self.access or not version:
+            return []
+        history = QueryHistoryMySQL
+        rows = await self.session.execute(
+            select(history.sql, history.result_context)
+            .where(
+                *history_scope_filters(),
+                history.status == "done",
+                history.result_context["approved"].as_boolean().is_(True),
+                history.result_context["knowledge_version"].as_string() == version,
+            )
+            .order_by(desc(history.updated_at))
+            .limit(24)
+        )
+        return [
+            (sql, ctx)
+            for sql, ctx in rows.all()
+            if ctx.get("source", "default") == "default" and ctx.get("approved") is True
+        ]
+
     async def delete(self, history_id: str) -> bool:
         """删除指定的查询历史记录，仍在运行的记录不允许删除。"""
         model = await self._get_owned(history_id)

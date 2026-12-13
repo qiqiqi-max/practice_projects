@@ -8,6 +8,8 @@ import requests
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from app.agent.llm import RequestsChatModel
+from app.clients import model_http
+from app.core.query_metrics import QueryMetrics
 
 
 def _make_llm(handler=None, base_url="https://relay.example/v1/"):
@@ -116,7 +118,7 @@ def test_model_preserves_provider_reported_token_usage():
 
 
 def test_async_http_error_raises():
-    llm = _make_llm(lambda request: httpx.Response(502, text="bad gateway"))
+    llm = _make_llm(lambda request: httpx.Response(502, headers={"Retry-After": "0"}))
 
     with pytest.raises(httpx.HTTPStatusError):
         asyncio.run(llm.ainvoke("问题"))
@@ -179,3 +181,129 @@ def test_config_repr_hides_secrets():
 
     assert "pw-secret" not in repr(db)
     assert "sk-secret" not in repr(llm_config)
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "retry_after", "attempts", "code"),
+    [
+        (429, "SetLimitExceeded", "0", 1, "model_quota"),
+        (429, "insufficient_quota", "0", 1, "model_quota"),
+        (429, "busy", "11", 1, "model_rate_limit"),
+        (429, "busy", "0", 3, "model_rate_limit"),
+        (400, "", "0", 1, "model_config"),
+        (401, "", "0", 1, "model_config"),
+        (403, "", "0", 1, "model_config"),
+        (502, "", "0", 3, "model_unavailable"),
+        (503, "", "0", 3, "model_unavailable"),
+        (504, "", "0", 3, "model_unavailable"),
+    ],
+)
+def test_request_budget_and_metrics(status, body, retry_after, attempts, code):
+    metrics = QueryMetrics()
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(status, text=body, headers={"Retry-After": retry_after})
+
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(_make_llm(handler).ainvoke("test", config={"callbacks": [metrics]}))
+    report = metrics.report("1", demo=False)
+    assert report["model_calls"] == report["model_errors"] == 1
+    assert report["model_http_attempts"] == len(calls) == attempts
+    assert report["model_retries"] == attempts - 1
+    assert report["model_error_type"] == code
+
+
+@pytest.mark.parametrize(
+    "failure", [429, httpx.ConnectTimeout, httpx.ConnectError, httpx.ReadTimeout]
+)
+def test_network_retry_policy(failure, monkeypatch):
+    metrics = QueryMetrics()
+    delays = []
+
+    async def sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr(model_http, "sleep_before_retry", sleep)
+
+    def handler(request):
+        if metrics.model_http_attempts < 3:
+            if failure == 429:
+                return httpx.Response(429, headers={"Retry-After": "3"})
+            raise failure("timeout")
+        return _ok("ok")
+
+    call = _make_llm(handler).ainvoke("test", config={"callbacks": [metrics]})
+    if failure == httpx.ReadTimeout:
+        with pytest.raises(httpx.ReadTimeout):
+            asyncio.run(call)
+        assert not delays
+        assert metrics.model_error_type == "model_timeout"
+        assert metrics.model_http_attempts == 1
+        return
+    assert asyncio.run(call).content == "ok"
+    assert metrics.model_error_type is None
+    assert metrics.model_calls == 1 and metrics.model_errors == 0
+    assert metrics.model_retries == 2
+    if failure == 429:
+        assert delays == [3, 3]
+    else:
+        assert 1 <= delays[0] <= 1.25 and 2 <= delays[1] <= 2.25
+
+
+def test_cancel_backoff_without_retry():
+    async def scenario():
+        started = asyncio.Event()
+        metrics = QueryMetrics()
+
+        def handler(request):
+            started.set()
+            return httpx.Response(429, headers={"Retry-After": "10"})
+
+        task = asyncio.create_task(
+            _make_llm(handler).ainvoke("test", config={"callbacks": [metrics]})
+        )
+        await asyncio.wait_for(started.wait(), 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 1)
+        assert metrics.model_http_attempts == 1 and metrics.model_retries == 0
+        assert metrics.model_retry_wait_ms > 0
+
+    asyncio.run(scenario())
+
+
+def test_loop_local_pool_limits_and_cleanup():
+    active = peak = 0
+
+    async def handler(request):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.02)
+        active -= 1
+        return _ok("ok")
+
+    model = _make_llm(handler)
+
+    async def scenario():
+        client = model.create_client()
+        async with model_http.model_lifespan(model, client):
+            assert model_http.current_runtime(model).client is client
+            assert model_http.current_runtime(_make_llm(handler)) is None
+            metrics = QueryMetrics()
+            await asyncio.gather(
+                *(
+                    model.ainvoke("test", config={"callbacks": [metrics]})
+                    for _ in range(12)
+                )
+            )
+            assert peak == 5
+            assert metrics.model_http_attempts == 12
+            assert metrics.model_queue_wait_ms >= 10
+            assert not client.is_closed
+        assert client.is_closed and model_http.current_runtime(model) is None
+
+    asyncio.run(scenario())
+    asyncio.run(scenario())

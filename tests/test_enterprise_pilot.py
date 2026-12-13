@@ -317,6 +317,37 @@ def test_oidc_and_department_isolation_through_normal_routes(pilot):
         assert north_run["data"] == [{"大区": "华北", "GMV": 41099.5, "订单数": 19}]
         assert east_run["data"] == [{"大区": "华东", "GMV": 107373.0, "订单数": 44}]
         north_id, east_id = north_run["history_id"], east_run["history_id"]
+        assert north.get("/api/query/sources").json() == ["default"]
+        assert (
+            north.post(
+                "/api/query",
+                json={"query": QUESTION, "source": "test"},
+                headers=north_headers,
+            ).status_code
+            == 403
+        )
+        assert (
+            east.put(
+                f"/api/query/history/{north_id}/feedback?helpful=false",
+                headers=east_headers,
+                json={},
+            ).status_code
+            == 404
+        )
+        assert (
+            north.put(
+                f"/api/query/history/{north_id}/feedback?helpful=true",
+                headers=north_headers,
+                json={},
+            ).status_code
+            == 200
+        )
+        assert (
+            north.get(f"/api/query/history/{north_id}").json()["result_context"][
+                "helpful"
+            ]
+            is True
+        )
         assert (
             north.get(f"/api/query/history/{north_id}").json()["result"]
             == north_run["data"]

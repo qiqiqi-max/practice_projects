@@ -184,3 +184,39 @@ def test_clarification_history_can_be_restored_without_rendering_result(
     assert (
         result["result"] is None and result["sql"] is None and result["error"] is None
     )
+
+
+def test_legacy_feedback_preserves_context_shape(history_client):
+    response = history_client.put(
+        "/api/query/history/done/feedback?helpful=true", json={}
+    )
+    assert response.status_code == 200
+    assert history_client.get("/api/query/history/done").json()["result_context"] == {
+        "helpful": True,
+        "metrics": [],
+        "date_filters": [],
+    }
+
+
+def test_feedback_and_approved_example_isolation(history_store, history_client):
+    engine, _ = history_store
+    with Session(engine) as session:
+        row = session.get(QueryHistoryMySQL, "done")
+        row.result_context = {"knowledge_version": "v1", "source": "default"}
+        session.commit()
+        repo = QueryHistoryRepository(AsyncSessionAdapter(session))
+        assert asyncio.run(repo.review("done", approved=True))
+        assert len(asyncio.run(repo.approved_examples("v1"))) == 1
+        assert asyncio.run(repo.approved_examples("v2")) == []
+    assert (
+        history_client.put("/api/query/history/done/feedback?helpful=false").status_code
+        == 200
+    )
+    assert (
+        history_client.put("/api/query/history/old/feedback?helpful=true").status_code
+        == 404
+    )
+    with Session(engine) as session:
+        repo = QueryHistoryRepository(AsyncSessionAdapter(session))
+        assert not asyncio.run(repo.approved_examples("v1"))
+        assert not asyncio.run(repo.review("done", approved=True))

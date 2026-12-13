@@ -71,6 +71,7 @@ class DataAgentState(TypedDict):
 
     query: str  # 用户输入的查询
     assessment: dict  # 已核验的查询意图、必要字段及指标依据
+    analysis_spec: NotRequired[dict]
     query_catalog: dict  # 与真实数据源交叉核对后的完整元数据
     clarification_context: dict  # 后端历史中读取的原问题和用户补充
     keywords: list[str]  # 抽取的关键词

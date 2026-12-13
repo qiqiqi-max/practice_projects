@@ -20,11 +20,15 @@ from app.api.schemas.query_history_schema import (
     QueryHistorySummaryItem,
 )
 from app.api.schemas.query_schema import QuerySchema
+from app.conf.app_config import app_config
 from app.core.maintenance import maintenance
+from app.core.query_access import QueryAccess
 from app.repositories.mysql.meta.query_history_repository import (
     QueryHistoryRepository,
     QueryHistoryRunningError,
 )
+from app.repositories.sqlite_warehouse import SnapshotWarehouse, local_sources
+from app.services.analysis import continue_analysis
 from app.services.query_clarification import ClarificationError
 from app.services.query_service import QueryService
 
@@ -58,6 +62,13 @@ class ClosingStreamingResponse(StreamingResponse):
                     self.on_close()
 
 
+@query_router.get("/api/query/sources")
+async def sources(access: Annotated[QueryAccess | None, Depends(require_query_access)]):
+    return (
+        ["default"] if access or app_config.demo_mode else ["default", *local_sources()]
+    )
+
+
 @query_router.post("/api/query")
 async def query_handler(
     # 请求体参数：FastAPI 会把前端 JSON 自动解析成 QuerySchema
@@ -67,6 +78,28 @@ async def query_handler(
 ):
     """接收用户自然语言问题，并流式返回 LangGraph 工作流输出"""
 
+    if query.analysis_history_id and query.parent_history_id:
+        raise HTTPException(422, "不能同时指定两种续问方式")
+    if query.source != "default":
+        if query_service.access or query_service.demo_mode or query.parent_history_id:
+            raise HTTPException(403, "当前模式不允许切换数据源")
+        path = local_sources().get(query.source)
+        if not path:
+            raise HTTPException(404, "找不到指定数据源")
+        query_service.dw_mysql_repository = SnapshotWarehouse(path)
+        query_service.source = query.source
+    if query.analysis_history_id:
+        if query_service.demo_mode or query_service.access:
+            raise HTTPException(409, "该模式仅支持补充待澄清的问题")
+        parent = await query_service.query_history_repository.get_by_id(
+            query.analysis_history_id
+        )
+        try:
+            query.query = continue_analysis(
+                parent, query.query, query_service.knowledge_version, query.source
+            )
+        except ClarificationError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from exc
     clarification_context = None
     if query.parent_history_id:
         try:
@@ -98,6 +131,19 @@ async def query_handler(
         media_type="text/event-stream",
         on_close=release,
     )
+
+
+@query_router.put("/api/query/history/{history_id}/feedback")
+async def feedback(
+    history_id: str,
+    helpful: bool,
+    repository: Annotated[
+        QueryHistoryRepository, Depends(get_query_history_repository)
+    ],
+):
+    if not await repository.review(history_id, helpful=helpful):
+        raise HTTPException(404, "找不到可评价的查询结果")
+    return {"helpful": helpful}
 
 
 @query_router.get("/api/query/history", response_model=list[QueryHistorySummaryItem])

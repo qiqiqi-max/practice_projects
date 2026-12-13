@@ -62,6 +62,11 @@ def client(tmp_path, monkeypatch):
                 row_count=1,
                 result=[{"amount": 42}],
                 sql="SELECT 42",
+                result_context={
+                    "knowledge_version": "v1",
+                    "source": "default",
+                    "helpful": True,
+                },
                 created_at=datetime.now(),
                 updated_at=datetime.now(),
             )
@@ -149,3 +154,13 @@ def test_history_detail_delete_and_audit(client):
     assert client.delete("/api/admin/queries/done").status_code == 204
     assert client.get("/api/admin/queries/done").status_code == 404
     assert client.get("/api/admin/audit").json()["items"][0]["action"] == "query.delete"
+
+
+def test_approved_query_filter_and_withdrawal(client):
+    url = "/api/admin/queries/done/approval"
+    assert client.get("/api/admin/queries?review=positive").json()["total"] == 1
+    assert client.get("/api/admin/queries?review=negative").json()["total"] == 0
+    assert client.put(url + "?approved=true", json={}).status_code == 200
+    assert client.get("/api/admin/queries?review=approved").json()["total"] == 1
+    assert client.put(url + "?approved=false", json={}).status_code == 200
+    assert client.get("/api/admin/queries?review=approved").json()["total"] == 0

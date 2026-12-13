@@ -185,6 +185,7 @@ def test_query_timeout_reports_readable_message(monkeypatch):
     error = json.loads(chunks[-1].removeprefix("data: "))
 
     assert error["type"] == "error"
+    assert error["code"] == "query_timeout"
     assert "查询超时" in error["message"]
     assert history_repository.errors == [error["message"]]
     assert session_factory.calls == []
@@ -206,3 +207,85 @@ def test_truncated_result_is_forwarded_and_summarized(monkeypatch):
     assert result["truncated"] is True
     assert history_repository.summaries == ["查询完成，仅返回前 2 行结果。"]
     assert history_repository.errors == []
+
+
+def test_quota_error_is_safe_and_persisted(monkeypatch):
+    import httpx
+
+    from app.agent.llm import RequestsChatModel
+
+    model = RequestsChatModel(
+        model_name="test",
+        base_url="https://provider.invalid",
+        api_key="test",
+        async_transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                429, json={"error": {"code": "SetLimitExceeded"}}
+            )
+        ),
+    )
+
+    class QuotaGraph:
+        async def astream(self, **kwargs):
+            await model.ainvoke("test", config=kwargs["config"])
+            yield {"type": "result", "data": []}
+
+    monkeypatch.setattr(query_service_module, "graph", QuotaGraph())
+    history = _FakeHistoryRepository()
+    service = _build_service(history, _FakeSessionFactory())
+
+    async def run():
+        return [
+            json.loads(chunk.removeprefix("data: "))
+            async for chunk in service.query("q")
+        ]
+
+    events = asyncio.run(run())
+    assert len(events) == 1
+    assert events[0]["type"] == "error" and events[0]["code"] == "model_quota"
+    assert history.errors == [events[0]["message"]]
+    assert "额度" in history.errors[0] and "provider.invalid" not in history.errors[0]
+
+
+def test_terminal_result_survives_stream_cleanup_failure(monkeypatch):
+    class BrokenCleanupGraph:
+        async def astream(self, **kwargs):
+            try:
+                yield {"type": "result", "data": []}
+            finally:
+                raise RuntimeError("late disconnect")
+
+    monkeypatch.setattr(query_service_module, "graph", BrokenCleanupGraph())
+    history = _FakeHistoryRepository()
+    service = _build_service(history, _FakeSessionFactory())
+
+    async def run():
+        return [
+            json.loads(chunk.removeprefix("data: "))
+            async for chunk in service.query("q")
+        ]
+
+    assert asyncio.run(run()) == [{"type": "result", "data": []}]
+    assert len(history.summaries) == 1 and not history.errors
+
+
+def test_demo_timeout_is_persisted(monkeypatch):
+    async def stalled(**kwargs):
+        await asyncio.sleep(5)
+        yield "unexpected"
+
+    monkeypatch.setattr(query_service_module, "run_demo_query", stalled)
+    monkeypatch.setattr(query_service_module, "QUERY_TIMEOUT_SECONDS", 0.02)
+    history = _FakeHistoryRepository()
+    service = _build_service(history, _FakeSessionFactory())
+    service.demo_mode = True
+
+    async def run():
+        return [
+            json.loads(chunk.removeprefix("data: "))
+            async for chunk in service.query("q")
+        ]
+
+    events = asyncio.run(run())
+    assert events[0]["code"] == "query_timeout"
+    assert history.errors == [events[0]["message"]]

@@ -8,7 +8,8 @@ import { Composer } from "./components/Composer";
 import { EmptyState } from "./components/EmptyState";
 import { MessageBubble } from "./components/MessageBubble";
 import { Sidebar } from "./components/Sidebar";
-import { deleteQueryHistory, fetchQueryHistory, fetchQueryHistoryDetail, streamQuery } from "./lib/agentApi";
+import { Dashboard } from "./components/Dashboard";
+import { fetchSources, deleteQueryHistory, fetchQueryHistory, fetchQueryHistoryDetail, streamQuery } from "./lib/agentApi";
 import { cn, countResultRows, isTruncatedSummary, summarizeResult } from "./lib/format";
 import type {
   AgentEvent,
@@ -123,6 +124,27 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
+  const [source, setSource] = useState("default");
+  const [sources, setSources] = useState(["default"]);
+  const [analysis, setAnalysis] = useState<{id:string; question:string} | null>(null);
+  const [dashboard, setDashboard] = useState(false);
+  const [pins, setPins] = useState<string[]>(() => {
+    if (enterprise) return [];
+    try {
+      const saved = JSON.parse(localStorage.getItem("sdqa.pins") || "[]");
+      return Array.isArray(saved) ? saved.filter(id => typeof id === "string").slice(0, 12) : [];
+    } catch { return []; }
+  });
+  useEffect(() => {
+    if (enterprise) return;
+    void fetchSources().then(setSources).catch(() => setSources(["default"]));
+  }, [enterprise]);
+  useEffect(() => {
+    if (!enterprise) {
+      try { localStorage.setItem("sdqa.pins",JSON.stringify(pins)); } catch { /* session only */ }
+    }
+  }, [pins, enterprise]);
+  const togglePin = (id: string) => setPins(current => current.includes(id) ? current.filter(key => key !== id) : [...current, id].slice(-12));
   const isStreaming = Boolean(activeController);
 
   useEffect(() => () => activeController?.abort(), [activeController]);
@@ -208,6 +230,8 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
 
     const startedAt = Date.now();
     const parentHistoryId = pendingParentHistoryId ?? undefined;
+    const analysisHistoryId = parentHistoryId ? undefined : analysis?.id;
+    setAnalysis(null);
     setPendingParentHistoryId(null);
     const runId = makeId();
     const assistantId = makeId();
@@ -263,6 +287,7 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
         patchAssistant(() => ({
           status: "done",
           content: summary,
+          historyId: event.history_id,
           result: event.data,
           resultContext: event.result_context,
           truncated: event.truncated,
@@ -286,18 +311,11 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
     };
 
     try {
-      await streamQuery(query, { signal: controller.signal, onEvent, parentHistoryId });
+      await streamQuery(query, { signal: controller.signal, onEvent, parentHistoryId, analysisHistoryId, source });
       await refreshHistory();
-      setMessages((current) =>
-        current.map((message) =>
-          message.id === assistantId && message.status === "streaming"
-            ? { ...message, status: "done", content: "流程已结束。", finishedAt: Date.now() }
-            : message,
-        ),
-      );
     } catch (error) {
       setPendingParentHistoryId(null);
-      const isAbort = error instanceof DOMException && error.name === "AbortError";
+      const isAbort = controller.signal.aborted && error === controller.signal.reason;
       const message = error instanceof Error ? error.message : String(error);
 
       patchAssistant(() => ({
@@ -326,6 +344,7 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
   const newChat = () => {
     if (isStreaming) return;
     cancelHistoryLoad();
+    setAnalysis(null);
     setMessages([]);
     setPendingParentHistoryId(null);
     setDraft("");
@@ -341,6 +360,8 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
 
   const showHistory = (run: RunSummary, response?: QueryResponse | null) => {
 
+    setAnalysis(null);
+    setSource(run.resultContext?.source || "default");
     setPendingParentHistoryId(run.status === "clarify" && response?.status === "clarify" ? run.id : null);
     setDraft("");
     setActiveRunId(run.id);
@@ -353,6 +374,7 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
         content: run.summary || (run.status === "error" ? "这次查询没有成功。" : "历史记录已打开。"),
         createdAt: run.updatedAt,
         status: run.status === "running" ? "streaming" : run.status,
+        historyId: run.id,
         result: run.result ?? undefined,
         resultContext: run.resultContext,
         truncated: isTruncatedSummary(run.summary),
@@ -404,6 +426,8 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
     if (!window.confirm("删除这条查询记录？")) return;
     try {
       await deleteQueryHistory(run.id);
+      setPins(current => current.filter(id => id !== run.id));
+      if (analysis?.id === run.id) setAnalysis(null);
       setPendingParentHistoryId(current => current === run.id ? null : current);
       if (historyLoadId.current === run.id) cancelHistoryLoad();
       setHistoryError((current) => current?.run.id === run.id ? null : current);
@@ -473,7 +497,11 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            <div className="flex items-center gap-2 text-sm font-medium text-slate-700">
+            {sources.length > 1 && <select aria-label="数据源" disabled={isStreaming} value={source} className="max-w-28 rounded border p-2 text-sm" onChange={event => { newChat(); setSource(event.target.value); }}>
+              {sources.map(name => <option key={name} value={name}>{name === "default" ? "默认数仓" : name}</option>)}
+            </select>}
+            <button type="button" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium" onClick={()=>setDashboard(true)}>看板 {pins.length}</button>
+            <div className="hidden items-center gap-2 text-sm font-medium text-slate-700 sm:flex">
               <span className={cn(
                 "inline-block h-2 w-2 rounded-full",
                 isStreaming ? "bg-amber-500 animate-ping" : "bg-emerald-500"
@@ -499,6 +527,7 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
           </div>
         </header>
 
+        {dashboard && <Dashboard ids={pins} remove={togglePin} close={()=>setDashboard(false)} />}
         {loadingHistoryId && <div role="status" className="border-b border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">正在加载历史结果…</div>}
         {historyError && (
           <div role="alert" className="flex items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
@@ -515,7 +544,13 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
             <div className="mx-auto w-full max-w-6xl px-3 py-6 sm:px-8">
               <div className="space-y-5">
                 {messages.map((message) => (
-                  <MessageBubble key={message.id} message={message} />
+                  <MessageBubble key={message.id} message={message} pinned={pins.includes(message.historyId || "")} togglePin={togglePin}
+                    onFollow={!enterprise && !isStreaming && !pendingParentHistoryId && message.historyId && message.resultContext?.source ? suggestion => {
+                      setSource(message.resultContext!.source!);
+                      setAnalysis({id:message.historyId!,question:message.query || message.content});
+                      setDraft(suggestion);
+                      inputRef.current?.focus();
+                    } : undefined} />
                 ))}
               </div>
             </div>
@@ -525,6 +560,8 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
         {/* 底部控制台输入区 */}
         <div className="relative shrink-0 border-t border-slate-300 bg-white p-3 sm:px-8 sm:py-4">
           <div className="mx-auto max-w-6xl">
+            {analysis && <div className="mb-2 flex items-center gap-2 text-sm text-brand-700"><span className="truncate">继续分析 · {analysis.question}</span><button className="shrink-0 underline" onClick={()=>setAnalysis(null)}>取消关联</button></div>}
+            {source !== "default" && <p className="mb-2 text-sm text-slate-600">快照 {source} · 支持明确时间的订单指标，例如「统计2025年3月各品牌的销量」。</p>}
             <Composer
               value={draft}
               onChange={setDraft}

@@ -22,6 +22,13 @@ export type ResultEvent = {
 };
 
 export type ResultContext = {
+  analysis?: { metrics: string[]; start: number; end: number; dimension?: string; comparison?: string; region?: string };
+  insights?: string[];
+  comparisons?: Array<{ group: string | null; metric: string; current: string | null; previous: string | null; rate: number | null }>;
+  source?: string;
+  helpful?: boolean;
+  approved?: boolean;
+  estimated_rows?: number;
   metrics: Array<{ name: string; definition: string; formula?: string; grain?: string }>;
   date_filters: string[];
   department?: string;
@@ -30,6 +37,7 @@ export type ResultContext = {
 
 export type ErrorEvent = {
   type: "error";
+  code?: string;
   message: string;
   // SQL 校验多次失败时带上最后一次的 SQL
   sql?: string | null;
@@ -59,6 +67,7 @@ export type StepState = {
 };
 
 export type ChatMessage = {
+  historyId?: string;
   id: string;
   role: "user" | "assistant";
   content: string;

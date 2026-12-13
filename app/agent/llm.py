@@ -8,6 +8,7 @@
   不会像线程池里的 requests 那样一直跑到超时
 """
 
+import asyncio
 from typing import Any
 
 import httpx
@@ -18,7 +19,15 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import ConfigDict, Field, SecretStr
 from requests.utils import default_user_agent, get_environ_proxies, select_proxy
 
+from app.clients.model_http import (
+    MAX_RETRIES,
+    POOL_LIMITS,
+    ModelRuntime,
+    current_runtime,
+    post_chat,
+)
 from app.conf.app_config import app_config
+from app.core.query_metrics import QueryMetrics
 
 
 class RequestsChatModel(BaseChatModel):
@@ -32,6 +41,7 @@ class RequestsChatModel(BaseChatModel):
     api_key: SecretStr
     temperature: float = 0
     timeout: int = 120
+    max_retries: int = Field(default=MAX_RETRIES, ge=0, le=MAX_RETRIES)
     # 测试注入用（如 httpx.MockTransport）；为空时按真实网络和代理配置发请求
     async_transport: httpx.AsyncBaseTransport | None = Field(
         default=None, exclude=True, repr=False
@@ -121,29 +131,35 @@ class RequestsChatModel(BaseChatModel):
         response.raise_for_status()
         return response.json()
 
-    async def _acall_api(self, messages: list[BaseMessage]) -> dict[str, Any]:
-        # 每次调用新建客户端：AsyncClient 的连接池绑定创建时的事件循环，
-        # 应用 lifespan、脚本 asyncio.run、测试各自有独立循环，跨循环复用不安全
-        client_kwargs: dict[str, Any] = {
-            "timeout": self.timeout,
-            "trust_env": False,
-            "follow_redirects": True,
-            # 和 requests 路径保持同样的 UA，避免中转站按 UA 区别对待
-            "headers": {"User-Agent": default_user_agent()},
-        }
-        if self.async_transport is not None:
-            client_kwargs["transport"] = self.async_transport
-        else:
-            client_kwargs["proxy"] = self._resolve_proxy()
+    def create_client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            timeout=self.timeout,
+            trust_env=False,
+            follow_redirects=True,
+            headers={"User-Agent": default_user_agent()},
+            limits=POOL_LIMITS,
+            transport=self.async_transport,
+            proxy=None if self.async_transport is not None else self._resolve_proxy(),
+        )
 
-        async with httpx.AsyncClient(**client_kwargs) as client:
-            response = await client.post(
-                self._endpoint,
-                headers=self._build_headers(),
-                json=self._build_body(messages),
+    async def _acall_api(
+        self, messages: list[BaseMessage], metrics: QueryMetrics | None
+    ) -> dict[str, Any]:
+        args = (
+            self._endpoint,
+            self._build_headers(),
+            self._build_body(messages),
+            self.max_retries,
+            metrics,
+        )
+        runtime = current_runtime(self)
+        if runtime is not None:
+            return await post_chat(runtime, *args)
+        # Standalone scripts and admin probes never borrow the application client.
+        async with self.create_client() as client:
+            return await post_chat(
+                ModelRuntime(self, client, asyncio.Semaphore(1)), *args
             )
-            response.raise_for_status()
-            return response.json()
 
     def _generate(
         self,
@@ -161,7 +177,15 @@ class RequestsChatModel(BaseChatModel):
         run_manager: Any | None = None,
         **kwargs: Any,
     ) -> ChatResult:
-        return self._build_result(await self._acall_api(messages), stop)
+        metrics = next(
+            (
+                handler
+                for handler in getattr(run_manager, "handlers", ())
+                if isinstance(handler, QueryMetrics)
+            ),
+            None,
+        )
+        return self._build_result(await self._acall_api(messages, metrics), stop)
 
 
 # 统一从配置读取模型三件套，节点只复用 llm，不重复初始化模型连接
