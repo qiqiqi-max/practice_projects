@@ -1,12 +1,9 @@
-/**
- * 聊天输入区组件 (B2B BI 数据控制台风格)
- * 工业质感输入框、SQL 提示条与执行按键
- */
-import { Square } from "lucide-react";
-import { useLayoutEffect, type FormEvent, type KeyboardEvent, type RefObject } from "react";
+import { ArrowUp, Sparkles, Square } from "lucide-react";
+import { useLayoutEffect, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { cn } from "../lib/format";
 
 type ComposerProps = {
+  sourceControl: ReactNode;
   value: string;
   disabled: boolean;
   isStreaming: boolean;
@@ -18,6 +15,7 @@ type ComposerProps = {
 };
 
 export function Composer({
+  sourceControl,
   value,
   disabled,
   isStreaming,
@@ -31,6 +29,7 @@ export function Composer({
     const textarea = inputRef.current;
     if (!textarea) return;
     textarea.style.height = "auto";
+    if (!value) return;
     textarea.style.height = `${Math.min(textarea.scrollHeight + 2, 128)}px`;
   }, [value, inputRef]);
 
@@ -48,9 +47,10 @@ export function Composer({
 
   return (
     <form onSubmit={submit} className="query-composer relative">
-      <label htmlFor="query-input" className="composer-label">{isClarifying ? "补充查询条件" : "查询问题"}</label>
+      <label htmlFor="query-input" className={isClarifying ? "composer-label" : "sr-only"}>{isClarifying ? "补充查询条件" : "查询问题"}</label>
       {isClarifying && <p className="mb-2 text-sm text-slate-600">这条补充会接着上一条问题分析。要提新问题，请新建分析。</p>}
       <div className="composer-row">
+        <Sparkles className="composer-icon" size={21} aria-hidden="true" />
         <textarea
           id="query-input"
           ref={inputRef}
@@ -60,14 +60,15 @@ export function Composer({
           rows={1}
           maxLength={500}
           aria-describedby="query-input-hint"
-          placeholder={isClarifying ? "补充上方问题，例如：本月销售额，按地区汇总" : "例如：2025 年 3 月各品牌销量"}
+          placeholder={isClarifying ? "补充上方问题，例如：本月销售额，按地区汇总" : "例如，3 月各品牌销量是多少？"}
           className="composer-input"
         />
 
         <div className="composer-controls">
-          <div id="query-input-hint" className="sr-only">
+          {sourceControl}
+          <div id="query-input-hint" className="composer-hint">
             <kbd className="shortcut-key">Enter</kbd>
-            <span className="hidden sm:inline">发送</span>
+            <span className="hidden sm:inline">发送 </span>
             <span className="hidden md:inline">· Shift + Enter 换行</span>
           </div>
 
@@ -89,6 +90,7 @@ export function Composer({
               </>
             ) : (
               <>
+                <ArrowUp size={18} strokeWidth={2.5} aria-hidden="true" />
                 <span>{isClarifying ? "提交补充" : "查询"}</span>
               </>
             )}

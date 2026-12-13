@@ -102,8 +102,8 @@ export default function Root() {
 
   if (!session || (session.mode === "oidc" && !session.user)) {
     return (
-      <main className="grid min-h-dvh place-items-center bg-slate-100 p-4">
-        <section className="w-full max-w-md space-y-4 rounded-xl border border-slate-200 bg-white p-8 shadow-subtle">
+      <main className="login-screen grid h-dvh overflow-auto place-items-center p-4">
+        <section className="w-full max-w-md space-y-4 rounded-3xl border border-slate-200 bg-white p-8 shadow-subtle">
           <h1 className="text-2xl font-semibold text-slate-900">数据分析工作台</h1>
           {sessionError ? (
             <>
@@ -113,7 +113,7 @@ export default function Root() {
           ) : session ? (
             <>
               <p className="text-sm text-slate-700">登录后查看所在部门授权的大区指标和个人查询记录。</p>
-              <a className="inline-flex min-h-11 items-center rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-700" href={LOGIN_URL}>使用企业账号登录</a>
+              <a className="inline-flex min-h-11 items-center rounded-full bg-[var(--ui-blue)] px-4 text-sm font-semibold text-white hover:bg-blue-800" href={LOGIN_URL}>使用企业账号登录</a>
             </>
           ) : <p role="status" className="text-sm text-slate-700">正在检查登录状态…</p>}
         </section>

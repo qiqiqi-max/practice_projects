@@ -1,14 +1,12 @@
-/**
- * 左侧边栏 (B2B BI 风格)
- * 工业级灰白布局、数仓连接拓扑、会话记录与多维指标状态
- */
 import {
   Activity,
   CheckCircle2,
   Database,
   LoaderCircle,
   Plus,
-  Server,
+  Settings,
+  ChartNoAxesColumnIncreasing,
+  History,
   Trash2,
   X,
   XCircle,
@@ -77,7 +75,7 @@ export function Sidebar({
   return (
     <div className="workbench-sidebar flex h-full min-h-0 flex-col">
       <div className="sidebar-title">
-        <Database className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <ChartNoAxesColumnIncreasing className="app-symbol" strokeWidth={3} aria-hidden="true" />
         <span>电商问数</span>
         {onClose && (
           <button
@@ -92,14 +90,14 @@ export function Sidebar({
       </div>
 
       {/* 新建问数会话按钮 */}
-      <div className="p-2.5">
+      <div className="px-4 pb-6 pt-2">
         <button
           type="button"
           onClick={onNewChat}
           disabled={isStreaming}
           className="sidebar-new"
         >
-          <Plus className="h-3.5 w-3.5 stroke-[2.5]" aria-hidden="true" />
+          <Plus className="h-5 w-5" aria-hidden="true" />
           <span>新建查询</span>
         </button>
       </div>
@@ -107,7 +105,7 @@ export function Sidebar({
       <div className="sidebar-section-title">查询历史</div>
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         {recentRuns.length === 0 ? (
-          <p className="sidebar-empty">暂无查询记录</p>
+          <p className="sidebar-empty"><History size={24} aria-hidden="true" />暂无查询记录</p>
         ) : (
           <div className="space-y-1">
             {recentRuns.map((run) => {
@@ -152,9 +150,10 @@ export function Sidebar({
 
       <footer className="sidebar-footer">
         {allowAdmin && <a href="#/admin" aria-disabled={isStreaming} onClick={event => { if (isStreaming) event.preventDefault(); }} className="sidebar-new">
-          <Server className="h-4 w-4" aria-hidden="true" /> 后台管理
+          <Settings size={18} aria-hidden="true" /> 后台管理
         </a>}
         <p role="status" title={apiBaseUrl} className={cn("sidebar-sync", historyStatus === "error" && "text-amber-800")}>
+          {historyStatus === "ready" && <CheckCircle2 size={16} aria-hidden="true" />}
           {historyStatus === "loading" ? "正在同步历史" : historyStatus === "ready" ? "历史已同步" : "历史未同步，正在显示本地记录"}
         </p>
       </footer>

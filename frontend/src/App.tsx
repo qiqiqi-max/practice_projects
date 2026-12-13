@@ -2,7 +2,7 @@
  * 前端应用主组件
  * 负责会话状态、SSE 消费和两栏工作台布局（左侧记录栏 + 右侧对话区，窄屏下记录栏为抽屉）
  */
-import { Eraser, Menu } from "lucide-react";
+import { Database, LayoutDashboard, Menu, SquarePen } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Composer } from "./components/Composer";
 import { EmptyState } from "./components/EmptyState";
@@ -20,12 +20,6 @@ import type {
   StepState,
 } from "./types/agent";
 
-const examples = [
-  "统计 2025 年第一季度各大区的 GMV，并按 GMV 从高到低排序",
-  "统计 2025 年 3 月各商品品类的销量和销售额",
-  "查询华东地区 2025 年第一季度销售额最高的前 5 个商品",
-  "按会员等级统计 2025 年第一季度的订单数和销售额",
-];
 const pilotExamples = [
   "统计 2025 年第一季度各大区的 GMV 和订单数",
   "按大区统计 2025 年 3 月的 GMV",
@@ -475,7 +469,7 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
   return (
     <div className={cn("workbench flex overflow-hidden", enterprise ? "h-full" : "h-dvh")}>
       {/* 桌面端侧边栏 */}
-      <aside className="hidden w-[216px] shrink-0 flex-col lg:flex">
+      <aside className="hidden w-[248px] shrink-0 flex-col lg:flex">
         <Sidebar {...sidebarProps} />
       </aside>
 
@@ -497,7 +491,7 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
       {/* 主工作区 */}
       <main inert={drawerOpen} className="workbench-main flex min-w-0 flex-1 flex-col">
         {/* 顶部专业 BI 控制台 Bar */}
-        <header className="workbench-toolbar flex shrink-0 items-center justify-between gap-2 px-3 sm:gap-4 sm:px-6">
+        <header className="workbench-toolbar flex shrink-0 items-center justify-between gap-2 px-4 sm:gap-4 sm:px-8">
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
@@ -513,16 +507,12 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
             </button>
 
             <div className="flex min-w-0 items-center gap-2">
-              <h1 className="whitespace-nowrap text-[15px] font-semibold">数据查询</h1>
+              <h1 className="whitespace-nowrap text-xl font-bold sm:text-2xl">数据查询</h1>
             </div>
 
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            {sources.length > 1 && <select aria-label="数据源" disabled={isStreaming} value={source} className="toolbar-control max-w-[5.9rem] px-2 sm:max-w-36" onChange={event => { newChat(); setSource(event.target.value); }}>
-              {sources.map(name => <option key={name} value={name}>{name === "default" ? "默认数仓" : name}</option>)}
-            </select>}
-            <button type="button" className="toolbar-control whitespace-nowrap px-2.5 font-semibold sm:px-3" onClick={()=>setDashboard(true)} aria-haspopup="dialog">看板 {pins.length}</button>
             <div className="hidden items-center gap-2 px-2 text-sm font-medium text-slate-700 md:flex" role="status">
               <span className={cn(
                 "inline-block h-2 w-2 rounded-full",
@@ -531,6 +521,10 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
               <span>{isStreaming ? "执行中" : "就绪"}</span>
             </div>
 
+            <button type="button" className="toolbar-control dashboard-button" onClick={() => setDashboard(true)} aria-haspopup="dialog">
+              <LayoutDashboard size={17} aria-hidden="true" />
+              看板 <span>{pins.length}</span>
+            </button>
             {messages.length > 0 && (
               <>
                 <span className="hidden h-4 w-px bg-slate-200 sm:block" />
@@ -541,7 +535,7 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
                   aria-label="重置画布"
                   className="toolbar-control inline-flex min-w-11 items-center justify-center gap-2 px-2.5 font-medium disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <Eraser className="h-4 w-4" aria-hidden="true" />
+                  <SquarePen className="h-4 w-4" aria-hidden="true" />
                   <span className="hidden sm:inline">新建查询</span>
                 </button>
               </>
@@ -558,10 +552,21 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
           </div>
         )}
 
-        <div className="query-command shrink-0">
-          <div className="workbench-frame mx-auto px-3 sm:px-6">
+        <div className={cn("query-command shrink-0", !messages.length && "is-start")}>
+          <div className="workbench-frame mx-auto px-4 sm:px-8">
             {analysis && <div className="mb-2 flex items-center gap-2 text-sm text-brand-700"><span className="truncate">继续分析 · {enterprise ? "输入新的年份、季度或月份" : analysis.question}</span><button className="shrink-0 underline" onClick={()=>setAnalysis(null)}>取消关联</button></div>}
             <Composer
+              sourceControl={
+                <div className="source-picker">
+                  <Database size={16} aria-hidden="true" />
+                  {sources.length > 1 ? (
+                    <select aria-label="数据源" disabled={isStreaming} value={source}
+                      onChange={event => { newChat(); setSource(event.target.value); }}>
+                      {sources.map(name => <option key={name} value={name}>{name === "default" ? "默认数仓" : name}</option>)}
+                    </select>
+                  ) : <span>{source === "default" ? "默认数仓" : source}</span>}
+                </div>
+              }
               value={draft}
               onChange={setDraft}
               onSubmit={startQuery}
@@ -577,7 +582,7 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
         {/* 查询结果与历史上下文 */}
         <div className="workbench-scroll min-h-0 flex-1 overflow-y-auto" ref={scrollRef}>
           {messages.length === 0 ? (
-            <EmptyState examples={enterprise ? pilotExamples : examples} enterprise={enterprise} onUseExample={fillExample} />
+            <EmptyState examples={enterprise ? pilotExamples : undefined} onUseExample={fillExample} />
           ) : (
             <div className="workbench-frame mx-auto w-full px-3 py-2 sm:px-6 sm:py-3">
               <div className="query-thread">
