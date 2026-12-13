@@ -552,6 +552,27 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
           </div>
         )}
 
+        {/* 查询结果与历史上下文 */}
+        <div className="workbench-scroll min-h-0 flex-1 overflow-y-auto" ref={scrollRef}>
+          {messages.length === 0 ? (
+            <EmptyState examples={enterprise ? pilotExamples : undefined} onUseExample={fillExample} />
+          ) : (
+            <div className="workbench-frame mx-auto w-full px-3 py-2 sm:px-6 sm:py-3">
+              <div className="query-thread">
+                {messages.map((message) => (
+                  <MessageBubble key={message.id} enterprise={enterprise} message={message} pinned={pins.includes(message.historyId || "")} togglePin={togglePin}
+                    onFollow={!isStreaming && !pendingParentHistoryId && message.historyId && message.resultContext?.source ? suggestion => {
+                      setSource(message.resultContext!.source!);
+                      setAnalysis({id:message.historyId!,question:message.query || message.content});
+                      setDraft(suggestion);
+                      inputRef.current?.focus();
+                    } : undefined} />
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
         <div className={cn("query-command shrink-0", !messages.length && "is-start")}>
           <div className="workbench-frame mx-auto px-4 sm:px-8">
             {analysis && <div className="mb-2 flex items-center gap-2 text-sm text-brand-700"><span className="truncate">继续分析 · {enterprise ? "输入新的年份、季度或月份" : analysis.question}</span><button className="shrink-0 underline" onClick={()=>setAnalysis(null)}>取消关联</button></div>}
@@ -578,28 +599,6 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
             />
           </div>
         </div>
-
-        {/* 查询结果与历史上下文 */}
-        <div className="workbench-scroll min-h-0 flex-1 overflow-y-auto" ref={scrollRef}>
-          {messages.length === 0 ? (
-            <EmptyState examples={enterprise ? pilotExamples : undefined} onUseExample={fillExample} />
-          ) : (
-            <div className="workbench-frame mx-auto w-full px-3 py-2 sm:px-6 sm:py-3">
-              <div className="query-thread">
-                {messages.map((message) => (
-                  <MessageBubble key={message.id} enterprise={enterprise} message={message} pinned={pins.includes(message.historyId || "")} togglePin={togglePin}
-                    onFollow={!isStreaming && !pendingParentHistoryId && message.historyId && message.resultContext?.source ? suggestion => {
-                      setSource(message.resultContext!.source!);
-                      setAnalysis({id:message.historyId!,question:message.query || message.content});
-                      setDraft(suggestion);
-                      inputRef.current?.focus();
-                    } : undefined} />
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
       </main>
     </div>
   );

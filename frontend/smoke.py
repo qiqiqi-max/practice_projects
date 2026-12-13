@@ -138,11 +138,15 @@ def smoke(browser, width):
 
     expect(page.get_by_role("heading", name="数据查询")).to_be_visible()
     textbox = page.locator("#query-input")
-    assert textbox.bounding_box()["y"] < 116
-    assert (
-        textbox.bounding_box()["y"]
-        < page.get_by_role("heading", name="示例查询").bounding_box()["y"]
-    )
+
+    def check_bottom_composer():
+        composer = page.locator(".query-composer").bounding_box()
+        content = page.locator(".workbench-scroll").bounding_box()
+        assert content["y"] + content["height"] <= composer["y"]
+        assert 0 <= page.viewport_size["height"] - composer["y"] - composer["height"] <= 24
+
+    expect(page.get_by_role("heading", name="示例查询")).to_be_visible()
+    check_bottom_composer()
     capture("home")
     example = page.get_by_role("button", name=re.compile(r"GMV.*GMV"))
     expect(example).to_be_visible()
@@ -169,6 +173,7 @@ def smoke(browser, width):
     page.get_by_label("选择指标").select_option("")
     expect(page.get_by_text(re.compile("堆叠总长"))).to_be_visible()
     page.get_by_role("tab", selected=True).scroll_into_view_if_needed()
+    check_bottom_composer()
     capture("chart")
     chart = page.get_by_role("tab", selected=True)
     chart.focus()
