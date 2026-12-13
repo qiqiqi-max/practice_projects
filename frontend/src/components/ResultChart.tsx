@@ -29,7 +29,7 @@ function BarChart({ points }: { points: ChartPoint[] }) {
                     title={`${point.label}：${formatNumber(point.value)}`}
                 >
                     <div className="truncate text-slate-600">{point.label}</div>
-                    <div className="h-6 rounded bg-slate-100">
+                    <div className="h-6 overflow-hidden rounded-md bg-slate-100">
                         <div
                             className={cn(
                                 "h-full rounded",
@@ -38,7 +38,7 @@ function BarChart({ points }: { points: ChartPoint[] }) {
                             style={{ width: `${(Math.abs(point.value) / max) * 100}%` }}
                         />
                     </div>
-                    <div className="text-right font-mono text-sm tabular-nums text-slate-700">
+                    <div className="text-right text-sm tabular-nums text-slate-700">
                         {formatNumber(point.value)}
                     </div>
                 </div>
@@ -100,8 +100,8 @@ export function ResultChart({ rows, plan }: { rows: Row[]; plan: ChartPlan }) {
     const scale = Math.max(1, ...stacks.map((values) => values.reduce((sum, value) => sum + value, 0)));
 
     return (
-        <div className="px-4 py-4">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="px-1 py-3">
+            <div className="mb-3 flex flex-wrap items-center gap-2">
                 {plan.metrics.length > 1 ? (
                     <select
                         value={metric}
@@ -126,7 +126,7 @@ export function ResultChart({ rows, plan }: { rows: Row[]; plan: ChartPlan }) {
                 {bars && (
                     <button
                         type="button"
-                        className="rounded border px-3 py-2 text-sm"
+                        className="toolbar-control px-3"
                         aria-pressed={rank}
                         onClick={() => setRank(!rank)}
                     >

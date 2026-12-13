@@ -120,8 +120,10 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
   const [historyError, setHistoryError] = useState<{ run: RunSummary; message: string } | null>(null);
   const historyController = useRef<AbortController | null>(null);
   const historyLoadId = useRef<string | null>(null);
+  const drawerButtonRef = useRef<HTMLButtonElement>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const revealedAnswerRef = useRef<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [source, setSource] = useState("default");
@@ -186,20 +188,39 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
   };
 
   useEffect(() => {
-    scrollRef.current?.scrollTo({
-      top: scrollRef.current.scrollHeight,
-      behavior: "smooth",
-    });
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const latest = messages.at(-1);
+    if (!latest) {
+      revealedAnswerRef.current = null;
+      scroller.scrollTop = 0;
+      return;
+    }
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+    if (latest.result === undefined) {
+      scroller.scrollTo({ top: scroller.scrollHeight, behavior });
+      return;
+    }
+    if (revealedAnswerRef.current === latest.id) return;
+    revealedAnswerRef.current = latest.id;
+    const answer = scroller.querySelector<HTMLElement>(".query-answer:last-of-type");
+    if (answer) {
+      const start = answer.previousElementSibling?.matches(".query-prompt") ? answer.previousElementSibling : answer;
+      scroller.scrollTo({
+        top: scroller.scrollTop + start.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12,
+        behavior,
+      });
+    }
   }, [messages]);
 
   useEffect(() => {
     if (!drawerOpen) return;
-    const previousFocus = document.activeElement as HTMLElement | null;
+    const trigger = drawerButtonRef.current;
     drawerRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") setDrawerOpen(false);
       if (event.key === "Tab") {
-        const buttons = drawerRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)");
+        const buttons = drawerRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), a[href]");
         if (!buttons?.length) return;
         const first = buttons[0];
         const last = buttons[buttons.length - 1];
@@ -219,7 +240,7 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
     return () => {
       desktop.removeEventListener("change", closeOnDesktop);
       window.removeEventListener("keydown", onKeyDown);
-      previousFocus?.focus();
+      requestAnimationFrame(() => trigger?.focus());
     };
   }, [drawerOpen]);
 
@@ -452,9 +473,9 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
   };
 
   return (
-    <div className={cn("flex overflow-hidden bg-white", enterprise ? "h-full" : "h-dvh")}>
+    <div className={cn("workbench flex overflow-hidden", enterprise ? "h-full" : "h-dvh")}>
       {/* 桌面端侧边栏 */}
-      <aside className="hidden w-80 shrink-0 flex-col border-r border-slate-300 lg:flex">
+      <aside className="hidden w-[216px] shrink-0 flex-col lg:flex">
         <Sidebar {...sidebarProps} />
       </aside>
 
@@ -474,53 +495,54 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
       )}
 
       {/* 主工作区 */}
-      <main inert={drawerOpen} className="flex min-w-0 flex-1 flex-col bg-slate-100/70">
+      <main inert={drawerOpen} className="workbench-main flex min-w-0 flex-1 flex-col">
         {/* 顶部专业 BI 控制台 Bar */}
-        <header className="flex min-h-16 shrink-0 items-center justify-between gap-3 border-b border-slate-300 bg-white px-4 py-2 sm:px-6">
-          <div className="flex min-w-0 items-center gap-3">
+        <header className="workbench-toolbar flex shrink-0 items-center justify-between gap-2 px-3 sm:gap-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
+              ref={drawerButtonRef}
+              aria-haspopup="dialog"
+              aria-expanded={drawerOpen}
               onClick={() => setDrawerOpen(true)}
               disabled={isStreaming}
-              className="grid h-11 w-11 shrink-0 place-items-center rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 lg:hidden disabled:cursor-not-allowed disabled:opacity-50"
+              className="toolbar-control grid h-11 w-11 shrink-0 place-items-center lg:hidden disabled:cursor-not-allowed disabled:opacity-50"
               aria-label="打开侧边栏"
             >
               <Menu className="h-5 w-5" aria-hidden="true" />
             </button>
 
             <div className="flex min-w-0 items-center gap-2">
-              <span className="truncate text-sm font-semibold text-slate-900 sm:text-base">
-                数据分析工作台
-              </span>
+              <h1 className="whitespace-nowrap text-[15px] font-semibold">数据查询</h1>
             </div>
 
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            {sources.length > 1 && <select aria-label="数据源" disabled={isStreaming} value={source} className="max-w-28 rounded border p-2 text-sm" onChange={event => { newChat(); setSource(event.target.value); }}>
+            {sources.length > 1 && <select aria-label="数据源" disabled={isStreaming} value={source} className="toolbar-control max-w-[5.9rem] px-2 sm:max-w-36" onChange={event => { newChat(); setSource(event.target.value); }}>
               {sources.map(name => <option key={name} value={name}>{name === "default" ? "默认数仓" : name}</option>)}
             </select>}
-            <button type="button" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium" onClick={()=>setDashboard(true)}>看板 {pins.length}</button>
-            <div className="hidden items-center gap-2 text-sm font-medium text-slate-700 sm:flex">
+            <button type="button" className="toolbar-control whitespace-nowrap px-2.5 font-semibold sm:px-3" onClick={()=>setDashboard(true)} aria-haspopup="dialog">看板 {pins.length}</button>
+            <div className="hidden items-center gap-2 px-2 text-sm font-medium text-slate-700 md:flex" role="status">
               <span className={cn(
                 "inline-block h-2 w-2 rounded-full",
-                isStreaming ? "bg-amber-500 animate-ping" : "bg-emerald-500"
+                isStreaming ? "bg-amber-500" : "bg-emerald-500"
               )} />
               <span>{isStreaming ? "执行中" : "就绪"}</span>
             </div>
 
             {messages.length > 0 && (
               <>
-                <span className="h-3 w-[1px] bg-slate-200" />
+                <span className="hidden h-4 w-px bg-slate-200 sm:block" />
                 <button
                   type="button"
                   onClick={newChat}
                   disabled={isStreaming}
                   aria-label="重置画布"
-                  className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="toolbar-control inline-flex min-w-11 items-center justify-center gap-2 px-2.5 font-medium disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Eraser className="h-4 w-4" aria-hidden="true" />
-                  <span className="hidden sm:inline">新建分析</span>
+                  <span className="hidden sm:inline">新建查询</span>
                 </button>
               </>
             )}
@@ -536,13 +558,29 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
           </div>
         )}
 
-        {/* 对话与图表区域 */}
-        <div className="min-h-0 flex-1 overflow-y-auto" ref={scrollRef}>
+        <div className="query-command shrink-0">
+          <div className="workbench-frame mx-auto px-3 sm:px-6">
+            {analysis && <div className="mb-2 flex items-center gap-2 text-sm text-brand-700"><span className="truncate">继续分析 · {analysis.question}</span><button className="shrink-0 underline" onClick={()=>setAnalysis(null)}>取消关联</button></div>}
+            <Composer
+              value={draft}
+              onChange={setDraft}
+              onSubmit={startQuery}
+              disabled={!canSubmit}
+              isStreaming={isStreaming}
+              inputRef={inputRef}
+              onStop={stopQuery}
+              isClarifying={Boolean(pendingParentHistoryId)}
+            />
+          </div>
+        </div>
+
+        {/* 查询结果与历史上下文 */}
+        <div className="workbench-scroll min-h-0 flex-1 overflow-y-auto" ref={scrollRef}>
           {messages.length === 0 ? (
             <EmptyState examples={enterprise ? pilotExamples : examples} enterprise={enterprise} onUseExample={fillExample} />
           ) : (
-            <div className="mx-auto w-full max-w-6xl px-3 py-6 sm:px-8">
-              <div className="space-y-5">
+            <div className="workbench-frame mx-auto w-full px-3 py-2 sm:px-6 sm:py-3">
+              <div className="query-thread">
                 {messages.map((message) => (
                   <MessageBubble key={message.id} message={message} pinned={pins.includes(message.historyId || "")} togglePin={togglePin}
                     onFollow={!enterprise && !isStreaming && !pendingParentHistoryId && message.historyId && message.resultContext?.source ? suggestion => {
@@ -557,23 +595,6 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
           )}
         </div>
 
-        {/* 底部控制台输入区 */}
-        <div className="relative shrink-0 border-t border-slate-300 bg-white p-3 sm:px-8 sm:py-4">
-          <div className="mx-auto max-w-6xl">
-            {analysis && <div className="mb-2 flex items-center gap-2 text-sm text-brand-700"><span className="truncate">继续分析 · {analysis.question}</span><button className="shrink-0 underline" onClick={()=>setAnalysis(null)}>取消关联</button></div>}
-            {source !== "default" && <p className="mb-2 text-sm text-slate-600">快照 {source} · 支持明确时间的订单指标，例如「统计2025年3月各品牌的销量」。</p>}
-            <Composer
-              value={draft}
-              onChange={setDraft}
-              onSubmit={startQuery}
-              disabled={!canSubmit}
-              isStreaming={isStreaming}
-              inputRef={inputRef}
-              onStop={stopQuery}
-              isClarifying={Boolean(pendingParentHistoryId)}
-            />
-          </div>
-        </div>
       </main>
     </div>
   );

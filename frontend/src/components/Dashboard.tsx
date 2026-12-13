@@ -24,7 +24,7 @@ function Snapshot({ id, remove }: { id: string; remove: (id: string) => void }) 
                 </h3>
                 <button
                     type="button"
-                    className="shrink-0 text-sm text-slate-600 underline"
+                    className="toolbar-control shrink-0 px-3"
                     onClick={() => remove(id)}
                 >
                     移除
@@ -59,7 +59,7 @@ export function Dashboard({
 }) {
     const dialog = useRef<HTMLDialogElement>(null);
     useEffect(() => {
-        dialog.current?.showModal();
+        if (dialog.current && !dialog.current.open) dialog.current.showModal();
     }, []);
     return (
         <dialog
@@ -68,14 +68,14 @@ export function Dashboard({
             onCancel={close}
             className="m-auto max-h-[90dvh] w-[96vw] max-w-7xl rounded-2xl bg-slate-50 p-0 text-slate-900 backdrop:bg-slate-950/40"
         >
-            <header className="sticky top-0 z-20 flex items-center justify-between border-b bg-white p-4">
+            <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b bg-white p-4">
                 <div>
                     <h2 className="text-lg font-semibold">收藏看板</h2>
                     <p className="text-sm text-slate-600">
                         展示最近收藏的 12 份历史快照，按查询时的数据口径读取。
                     </p>
                 </div>
-                <button className="rounded-lg border bg-white px-4 py-2" onClick={close}>
+                <button className="toolbar-control shrink-0 px-4" onClick={close}>
                     关闭
                 </button>
             </header>

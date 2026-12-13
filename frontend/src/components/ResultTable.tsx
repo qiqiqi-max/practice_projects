@@ -51,43 +51,47 @@ export function ResultTable({ rows, columns }: { rows: Row[]; columns: ColumnInf
     const current = Math.min(page, pages - 1);
     return (
         <>
-            <div className="flex flex-wrap items-center gap-3 px-3 py-2 text-sm text-slate-600">
+            <div className="result-table-controls flex flex-wrap items-center gap-2 px-1 py-2 text-sm text-slate-600">
                 <input
-                    className="min-w-0 flex-1 rounded border px-3 py-2"
+                    className="min-h-11 min-w-0 basis-full rounded-md border border-slate-300 px-3 py-2 sm:basis-auto sm:flex-1"
                     type="search"
                     aria-label="筛选结果"
-                    placeholder="筛选当前结果，导出保留全部行"
+                    placeholder="筛选结果（不影响导出）"
                     value={search}
                     onChange={(event) => {
                         setSearch(event.target.value);
                         setPage(0);
                     }}
                 />
-                <span>
-                    {filtered.length} 行 · {current + 1}/{pages}
-                </span>
-                <button
-                    disabled={!current}
-                    className="disabled:opacity-40"
-                    onClick={() => setPage(current - 1)}
-                >
-                    上一页
-                </button>
-                <button
-                    disabled={current + 1 >= pages}
-                    className="disabled:opacity-40"
-                    onClick={() => setPage(current + 1)}
-                >
-                    下一页
-                </button>
+                <div className="table-pagination" role="group" aria-label="报表分页">
+                    <span>
+                        {filtered.length} 行 · {current + 1}/{pages}
+                    </span>
+                    <button
+                        disabled={!current}
+                        type="button"
+                        className="toolbar-control px-2.5 disabled:opacity-40"
+                        onClick={() => setPage(current - 1)}
+                    >
+                        上一页
+                    </button>
+                    <button
+                        disabled={current + 1 >= pages}
+                        type="button"
+                        className="toolbar-control px-2.5 disabled:opacity-40"
+                        onClick={() => setPage(current + 1)}
+                    >
+                        下一页
+                    </button>
+                </div>
             </div>
-            <div className="max-h-[460px] overflow-auto border-t border-slate-200">
+            <div tabIndex={0} role="region" aria-label="可滚动的查询结果" className="max-h-[max(240px,calc(100dvh-270px))] overflow-auto border-t border-slate-200 focus-visible:outline-offset-[-3px]">
                 <table className="min-w-full border-collapse text-left text-sm">
-                    <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-300">
+                    <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50">
                         <tr>
                             <th
                                 scope="col"
-                                className="w-10 border-r border-slate-200 px-2 py-2 text-center font-mono text-sm font-bold text-slate-600 uppercase"
+                                className="w-10 px-2 py-2 text-center font-mono text-sm font-bold text-slate-600 uppercase"
                             >
                                 #
                             </th>
@@ -95,8 +99,9 @@ export function ResultTable({ rows, columns }: { rows: Row[]; columns: ColumnInf
                                 <th
                                     key={column.name}
                                     scope="col"
+                                    aria-sort={sort.name === column.name ? (sort.direction === 1 ? "ascending" : "descending") : undefined}
                                     className={cn(
-                                        "border-r border-slate-200 px-3 py-2 font-mono text-sm font-bold text-slate-700",
+                                        "px-3 py-2 font-mono text-sm font-bold text-slate-700",
                                         column.kind === "number" && "text-right",
                                     )}
                                 >
@@ -108,6 +113,7 @@ export function ResultTable({ rows, columns }: { rows: Row[]; columns: ColumnInf
                                     >
                                         <button
                                             type="button"
+                                            className="min-h-11 whitespace-nowrap"
                                             onClick={() => {
                                                 setSort({
                                                     name: column.name,
@@ -129,7 +135,7 @@ export function ResultTable({ rows, columns }: { rows: Row[]; columns: ColumnInf
                             ))}
                         </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-200 font-mono text-sm">
+                    <tbody className="divide-y divide-slate-200 font-sans text-sm">
                         {filtered.slice(current * 25, current * 25 + 25).map((row, rowIndex) => (
                             <tr
                                 key={rowIndex}
@@ -138,14 +144,14 @@ export function ResultTable({ rows, columns }: { rows: Row[]; columns: ColumnInf
                                     rowIndex % 2 === 0 ? "bg-white" : "bg-slate-50/50",
                                 )}
                             >
-                                <td className="border-r border-slate-200 px-2 py-1.5 text-center text-sm text-slate-600 select-none">
+                                <td className="px-2 py-1.5 text-center text-sm text-slate-600 select-none">
                                     {current * 25 + rowIndex + 1}
                                 </td>
                                 {columns.map((column) => (
                                     <td
                                         key={column.name}
                                         className={cn(
-                                            "border-r border-slate-200 px-3 py-1.5 text-slate-800 whitespace-nowrap",
+                                            "px-3 py-1.5 text-slate-800 whitespace-nowrap",
                                             column.kind === "number"
                                                 ? "text-right tabular-nums font-semibold text-slate-900"
                                                 : "font-sans text-sm",

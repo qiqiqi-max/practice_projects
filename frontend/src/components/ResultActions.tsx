@@ -28,7 +28,7 @@ export function ResultActions({ message, pinned, togglePin, onFollow }: ResultAc
         }
     };
     const style =
-        "rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 hover:border-brand-500 aria-pressed:bg-brand-50 aria-pressed:text-brand-700";
+        "toolbar-control px-2.5 aria-pressed:bg-brand-50 aria-pressed:text-brand-700";
     return (
         <div className="mt-3 flex flex-wrap gap-2">
             {onFollow && (

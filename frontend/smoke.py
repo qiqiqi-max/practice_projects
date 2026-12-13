@@ -1,6 +1,7 @@
 """Run against pnpm build artifacts with intercepted, offline API responses."""
 
 import json
+import os
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -12,7 +13,9 @@ DIST = Path(__file__).resolve().parent / "dist"
 
 
 def smoke(browser, width):
-    page = browser.new_page(viewport={"width": width, "height": 820})
+    page = browser.new_page(
+        viewport={"width": width, "height": 820}, reduced_motion="reduce"
+    )
     page.set_default_timeout(5000)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -123,19 +126,62 @@ def smoke(browser, width):
 
     page.route("**/*", route)
     page.goto("http://localhost/")
+    screenshot_dir = os.environ.get("SDQA_SCREENSHOT_DIR")
+
+    def capture(state):
+        if screenshot_dir:
+            directory = Path(screenshot_dir)
+            directory.mkdir(parents=True, exist_ok=True)
+            page.screenshot(
+                path=directory / f"{state}-{width}.png", animations="disabled"
+            )
+
+    expect(page.get_by_role("heading", name="数据查询")).to_be_visible()
+    textbox = page.locator("#query-input")
+    assert textbox.bounding_box()["y"] < 116
+    assert (
+        textbox.bounding_box()["y"]
+        < page.get_by_role("heading", name="示例查询").bounding_box()["y"]
+    )
+    capture("home")
+    example = page.get_by_role("button", name=re.compile(r"GMV.*GMV"))
+    expect(example).to_be_visible()
+    example.press("Enter")
+    expect(page.locator("#query-input")).to_be_focused()
+    expect(page.locator("#query-input")).to_have_value(re.compile("GMV"))
+    if width < 640:
+        menu = page.locator("header [aria-haspopup='dialog']").first
+        assert menu.bounding_box()["height"] >= 44
+        menu.click()
+        expect(page.get_by_role("dialog")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(page.get_by_role("dialog")).not_to_be_visible()
+        expect(menu).to_be_focused()
 
     def button(name):
         return page.get_by_role("button", name=name, exact=True).first
 
     page.get_by_label("数据源").select_option("快照")
-    textbox = page.locator("#query-input")
     textbox.fill(item["query"])
     textbox.press("Enter")
     expect(page.get_by_text("品牌30 的 GMV 最高。")).to_be_visible()
     button("按数值排名").click()
     page.get_by_label("选择指标").select_option("")
     expect(page.get_by_text(re.compile("堆叠总长"))).to_be_visible()
-    page.get_by_role("tab", name="数据报表").click()
+    page.get_by_role("tab", selected=True).scroll_into_view_if_needed()
+    capture("chart")
+    chart = page.get_by_role("tab", selected=True)
+    chart.focus()
+    page.keyboard.press("End")
+    sql = page.get_by_role("tab", name="执行 SQL", selected=True)
+    expect(sql).to_be_focused()
+    assert (
+        sql.evaluate("(element) => getComputedStyle(element).outlineStyle") == "solid"
+    )
+    page.keyboard.press("ArrowLeft")
+    expect(page.get_by_role("tab", name="数据报表", selected=True)).to_be_focused()
+    expect(page.get_by_role("tabpanel", name="数据报表")).to_be_visible()
+    assert button("导出 Excel").bounding_box()["height"] >= 44
     button("下一页").click()
     expect(page.locator("tbody tr")).to_have_count(6)
     page.get_by_label("筛选结果").fill("品牌30")
@@ -144,6 +190,8 @@ def smoke(browser, width):
     page.get_by_role("button", name=re.compile("^GMV")).first.click()
     page.get_by_role("button", name=re.compile("^GMV")).first.click()
     expect(page.locator("tbody tr").first).to_contain_text("品牌30")
+    button("导出 Excel").scroll_into_view_if_needed()
+    capture("table")
     with page.expect_download() as download:
         button("导出 Excel").click()
     with download.value.path().open("rb") as data:
@@ -178,6 +226,7 @@ def smoke(browser, width):
         item["result_context"].update(source="default", helpful=True)
         page.goto("http://localhost/#/admin")
         expect(page.get_by_text("¥ 0.001000")).to_be_visible()
+        capture("admin")
         page.get_by_text("查询与审计", exact=True).first.click()
         page.get_by_label("用户反馈与示例").select_option("positive")
         button("查看查询 " + item["query"]).click()

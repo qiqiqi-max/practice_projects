@@ -2,7 +2,7 @@
  * 聊天消息组件 (B2B BI 风格)
  * 工业结构化卡片、指令摘要、节点追踪与多维报表面板
  */
-import { Check, Copy, User } from "lucide-react";
+import { Check, Copy } from "lucide-react";
 import { useCopy } from "../lib/browser";
 import { cn, formatTime } from "../lib/format";
 import { ResultActions, type ResultActionsProps } from "./ResultActions";
@@ -18,25 +18,12 @@ export function MessageBubble(props: ResultActionsProps) {
 
   if (message.role === "user") {
     return (
-      <article className="group flex flex-col items-end">
-        <div className="flex min-w-0 max-w-full items-center gap-2 sm:max-w-[85%]">
-          <button
-            type="button"
-            onClick={copyPrompt}
-            className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-slate-600 transition hover:bg-slate-200 hover:text-slate-900"
-            title="复制指令"
-          >
-            {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
-          </button>
-          <div className="min-w-0 rounded-xl border border-slate-700 bg-slate-800 px-4 py-3 text-sm leading-relaxed text-slate-100 shadow-subtle">
-            <div className="mb-2 flex items-center gap-2 border-b border-slate-600 pb-2 text-sm text-slate-300">
-              <User className="h-2.5 w-2.5" />
-              <span>我的问题</span>
-              <span>{formatTime(message.createdAt)}</span>
-            </div>
-            <p className="whitespace-pre-wrap break-words">{message.content}</p>
-          </div>
-        </div>
+      <article className="query-prompt">
+        <span className="query-prompt-label">问题</span>
+        <p className="min-w-0 whitespace-pre-wrap break-words">{message.content}</p>
+        <button type="button" onClick={copyPrompt} className="query-copy" aria-label={copied ? "已复制问题" : "复制问题"}>
+          {copied ? <Check aria-hidden="true" className="h-4 w-4 text-emerald-700" /> : <Copy aria-hidden="true" className="h-4 w-4" />}
+        </button>
       </article>
     );
   }
@@ -45,19 +32,11 @@ export function MessageBubble(props: ResultActionsProps) {
     message.status === "error" && message.sql && message.result === undefined;
 
   return (
-    <article className="rounded-xl border border-slate-300 bg-white p-3 shadow-subtle sm:p-5">
-      {/* 消息标头 */}
-      <div className="flex items-center justify-between border-b border-slate-100 pb-2 font-sans text-sm">
-        <div className="flex items-center gap-2">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-50 text-brand-700 font-bold text-sm border border-brand-200">
-            AI
-          </span>
-          <span className="font-semibold text-slate-900">{message.response ? "查询回复" : "分析结果"}</span>
-        </div>
-        <span className="text-sm text-slate-600">
-          {formatTime(message.createdAt)}
-        </span>
-      </div>
+    <article className="query-answer">
+      <header className="answer-heading">
+        <h2>{message.response ? "查询回复" : "查询结果"}</h2>
+        <time>{formatTime(message.createdAt)}</time>
+      </header>
 
       {/* 结果摘要 */}
       {message.response ? <AssessmentReply response={message.response} /> : <div

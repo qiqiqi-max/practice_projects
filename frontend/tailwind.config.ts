@@ -6,6 +6,7 @@ export default {
     extend: {
       fontFamily: {
         sans: [
+          "system-ui",
           "-apple-system",
           "BlinkMacSystemFont",
           '"Segoe UI"',
@@ -45,10 +46,10 @@ export default {
           50: "#eff6ff",
           100: "#dbeafe",
           200: "#bfdbfe",
-          500: "#3b82f6",
-          600: "#2563eb",
-          700: "#1d4ed8",
-          800: "#1e40af",
+          500: "#1673db",
+          600: "#005abf",
+          700: "#004a9e",
+          800: "#003b7d",
           900: "#1e3a8a",
         },
         // 状态度量色

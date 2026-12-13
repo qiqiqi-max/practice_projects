@@ -13,7 +13,7 @@ import {
   Layers,
   Table as TableIcon,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState, type KeyboardEvent } from "react";
 import { downloadText, useCopy } from "../lib/browser";
 import { cn } from "../lib/format";
 import {
@@ -44,17 +44,16 @@ type ResultPanelProps = {
 
 function KpiMetricsGrid({ items }: { items: Array<{ label: string; value: number }> }) {
   return (
-    <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3">
-      {items.map((item, idx) => (
+    <div className="metric-grid">
+      {items.map((item) => (
         <div
           key={item.label}
-          className="rounded border border-slate-200 bg-slate-50/60 p-3 shadow-subtle"
+          className="metric-card"
         >
           <div className="flex items-center justify-between text-sm font-sans text-slate-600">
             <span>{item.label}</span>
-            <span className="font-semibold text-slate-600">#0{idx + 1}</span>
           </div>
-          <div className="mt-2 break-words text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
+          <div className="mt-1.5 break-words text-3xl font-semibold tracking-tight text-slate-900 tabular-nums">
             {formatNumber(item.value)}
           </div>
         </div>
@@ -72,6 +71,7 @@ export function ResultPanel({ data, truncated = false, sql, query = "", resultCo
   const overviewLabel = kpis ? "核心指标" : plan ? "趋势图表" : null;
   const [tab, setTab] = useState<Tab>(overviewLabel ? "overview" : "table");
   const { copied, copy } = useCopy();
+  const tabGroupId = useId();
 
   const tabs: Array<{ id: Tab; label: string; icon: typeof TableIcon }> = [
     ...(overviewLabel
@@ -80,6 +80,18 @@ export function ResultPanel({ data, truncated = false, sql, query = "", resultCo
     { id: "table", label: "数据报表", icon: FileSpreadsheet },
     { id: "sql", label: "执行 SQL", icon: Code },
   ];
+
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const next = event.key === "Home" ? 0
+      : event.key === "End" ? tabs.length - 1
+      : event.key === "ArrowRight" ? (index + 1) % tabs.length
+      : event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length
+      : null;
+    if (next === null) return;
+    event.preventDefault();
+    setTab(tabs[next].id);
+    document.getElementById(`${tabGroupId}-${tabs[next].id}`)?.focus();
+  };
 
   const [showAll,setShowAll] = useState(false);
   const changes = resultContext?.comparisons ?? [];
@@ -95,12 +107,12 @@ export function ResultPanel({ data, truncated = false, sql, query = "", resultCo
     );
 
   return (
-    <div className="mt-3 overflow-hidden rounded border border-slate-200 bg-white shadow-subtle">
+    <div className="query-result mt-2">
       {/* 报表工具条 (Toolbar) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/80 px-3 py-1.5">
+      <div className="result-toolbar">
         {/* Tab 选项卡 */}
-        <div className="flex max-w-full flex-wrap items-center gap-1" role="tablist" aria-label="结果视图">
-          {tabs.map((item) => {
+        <div className="result-tabs" role="tablist" aria-label="结果视图">
+          {tabs.map((item, index) => {
             const isSelected = tab === item.id;
             const Icon = item.icon;
             return (
@@ -109,11 +121,15 @@ export function ResultPanel({ data, truncated = false, sql, query = "", resultCo
                 type="button"
                 role="tab"
                 aria-selected={isSelected}
+                id={`${tabGroupId}-${item.id}`}
+                aria-controls={`${tabGroupId}-panel-${item.id}`}
+                tabIndex={isSelected ? 0 : -1}
+                onKeyDown={(event) => onTabKeyDown(event, index)}
                 onClick={() => setTab(item.id)}
                 className={cn(
-                  "flex min-h-11 items-center gap-1.5 rounded-lg px-2 py-2 text-sm font-semibold transition sm:px-3",
+                  "result-tab",
                   isSelected
-                    ? "bg-white text-brand-700 shadow-subtle border border-slate-200/80"
+                    ? "is-selected"
                     : "text-slate-600 hover:text-slate-900",
                 )}
               >
@@ -126,21 +142,17 @@ export function ResultPanel({ data, truncated = false, sql, query = "", resultCo
 
         {excelError && <span className="text-sm text-rose-700" role="alert">Excel 导出失败，请重试。</span>}
         {/* 右侧动作工具 */}
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          <button className="rounded border bg-white px-3 py-2 disabled:opacity-50" disabled={!rows.length} onClick={()=>{
+        <div className="flex flex-wrap items-center gap-1.5 text-sm sm:gap-2">
+          <button type="button" className="result-export" disabled={!rows.length} onClick={()=>{
             setExcelError(false);
             void exportExcel(rows,query,resultContext,truncated).catch(()=>setExcelError(true));
-          }}>导出 Excel</button>
-          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600 border border-slate-200">
-            {rows.length} 行结果
-          </span>
-
-          <div className="flex items-center rounded border border-slate-200 bg-white shadow-subtle">
+          }}><Download className="h-4 w-4" aria-hidden="true" /> 导出 Excel</button>
+          <div className="flex items-center">
             <button
               type="button"
               onClick={onCopy}
               disabled={tab === "sql" ? !sql : rows.length === 0}
-              className="inline-flex min-h-11 items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+              className="inline-flex min-h-11 items-center gap-1.5 px-2 py-2 text-sm text-slate-700 sm:gap-2 sm:px-3 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
               title="复制数据"
             >
               {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
@@ -153,7 +165,7 @@ export function ResultPanel({ data, truncated = false, sql, query = "", resultCo
               type="button"
               onClick={onExport}
               disabled={rows.length === 0}
-              className="inline-flex min-h-11 items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+              className="inline-flex min-h-11 items-center gap-1.5 px-2 py-2 text-sm text-slate-700 sm:gap-2 sm:px-3 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
               title="导出 CSV"
             >
               <Download className="h-3 w-3" />
@@ -163,10 +175,10 @@ export function ResultPanel({ data, truncated = false, sql, query = "", resultCo
         </div>
       </div>
 
-      {changes.length>0 && !truncated && <section aria-label="期间对比" className="border-b p-3">
+      {changes.length>0 && !truncated && <section aria-label="期间对比" className="border-b py-3">
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {changes.slice(0,showAll?changes.length:6).map((change,index)=>
-            <article key={index} className="rounded-lg border bg-slate-50 p-3 text-sm">
+            <article key={index} className="border-l border-slate-200 px-3 py-2 text-sm">
               <p className="font-medium text-slate-600">{change.group} {change.metric} · {resultContext?.analysis?.comparison}</p>
               <strong className={cn("my-1 block text-xl tabular-nums",change.rate == null?"text-slate-600":change.rate<0?"text-rose-700":"text-teal-700")}>
                 {change.rate==null?"不可比":(change.rate>0?"+":"")+change.rate.toFixed(2)+"%"}
@@ -177,13 +189,13 @@ export function ResultPanel({ data, truncated = false, sql, query = "", resultCo
         </div>
         {changes.length>6 && <button className="mt-2 text-sm text-brand-700" onClick={()=>setShowAll(!showAll)}>{showAll?"收起对比":"展开全部 "+changes.length+" 项"}</button>}
       </section>}
-      {!!resultContext?.insights?.length && !truncated && <div className="space-y-1 border-b border-teal-100 bg-teal-50/50 px-4 py-3 text-sm text-teal-950">
+      {!!resultContext?.insights?.length && !truncated && <div className="result-insights space-y-1">
         <strong>数据洞察</strong>
         {resultContext.insights.map((note,index)=><p key={index}>{note}</p>)}
       </div>}
       {resultContext && (resultContext.metrics.length > 0 || resultContext.date_filters.length > 0 || resultContext.knowledge_version) && (
-        <details className="border-b border-slate-200 bg-slate-50/60 px-3 py-2 text-sm text-slate-700">
-          <summary className="cursor-pointer font-medium">指标口径与日期筛选</summary>
+        <details className="border-b border-slate-200 px-1 py-1 text-sm text-slate-700">
+          <summary className="min-h-11 cursor-pointer font-medium py-2.5">指标口径与日期筛选</summary>
           <div className="mt-2 space-y-2">
             {resultContext.source && <p>数据源 · {resultContext.source === "default" ? "默认数仓" : resultContext.source}</p>}
             {resultContext.estimated_rows != null && <p>EXPLAIN 各步骤预估行数合计 · {resultContext.estimated_rows.toLocaleString()}</p>}
@@ -215,7 +227,16 @@ export function ResultPanel({ data, truncated = false, sql, query = "", resultCo
       )}
 
       {/* 视图内容容器 */}
-      <div>
+      {tabs.map((item) => (
+        <div
+          key={item.id}
+          id={`${tabGroupId}-panel-${item.id}`}
+          role="tabpanel"
+          aria-labelledby={`${tabGroupId}-${item.id}`}
+          tabIndex={0}
+          hidden={tab !== item.id}
+        >
+        {tab === item.id && <>
         {tab === "overview" && kpis && <KpiMetricsGrid items={kpis} />}
         {tab === "overview" && !kpis && plan && <ResultChart rows={rows} plan={plan} />}
         {tab === "table" &&
@@ -227,7 +248,9 @@ export function ResultPanel({ data, truncated = false, sql, query = "", resultCo
             <ResultTable rows={rows} columns={columns} />
           ))}
         {tab === "sql" && <SqlBlock sql={sql} />}
-      </div>
+        </>}
+        </div>
+      ))}
     </div>
   );
 }
