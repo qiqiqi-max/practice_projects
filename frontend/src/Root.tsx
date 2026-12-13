@@ -51,6 +51,9 @@ export default function Root() {
         }
       }
     };
+    const reviewVisibleSession = window.setInterval(() => {
+      if (sessionMarker && document.visibilityState === "visible") void refresh(false);
+    }, 30_000);
     const onExpired = () => void refresh(true);
     const onFocus = () => void refresh(false);
     if (channel) channel.onmessage = event => { if (event.data !== sessionMarker) onExpired(); };
@@ -61,6 +64,7 @@ export default function Root() {
     return () => {
       request?.abort();
       window.clearTimeout(expiresTimer);
+      window.clearInterval(reviewVisibleSession);
       channel?.close();
       window.removeEventListener(SESSION_EXPIRED, onExpired);
       window.removeEventListener("focus", onFocus);
@@ -122,7 +126,7 @@ export default function Root() {
   const showAdmin = hash.startsWith("#/admin") && allowAdmin;
   const sessionMarker = "session_marker" in session ? session.session_marker : "local";
   const content = showAdmin
-    ? <Suspense fallback={<div className="p-8 text-sm text-slate-700">正在加载管理台…</div>}><AdminApp /></Suspense>
+    ? <Suspense fallback={<div className="p-8 text-sm text-slate-700">正在加载管理台…</div>}><AdminApp enterprise={enterprise} /></Suspense>
     : <App enterprise={enterprise} allowAdmin={allowAdmin} />;
   if (!session.user) return content;
   return (

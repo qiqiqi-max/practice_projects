@@ -5,8 +5,12 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date
 
-from app.conf.metric_calculation import MetricCalculation
 from app.core.query_access import QueryAccess
+from app.services.pilot_metric_contract import (
+    EXPECTED_CALCULATIONS,
+    regional_projections,
+)
+from app.services.query_clarification import ClarificationError
 
 REGIONAL_EXAMPLE = "统计 2025 年第一季度各大区的 GMV 和订单数"
 PERIOD = re.compile(r"([0-9]{4})年(?:第?([一二三四1-4])季度|q([1-4])|([0-9]{1,2})月)?")
@@ -23,10 +27,6 @@ METRIC = re.compile("|".join(sorted(METRIC_NAMES, key=len, reverse=True)))
 QUERY_WORDS = re.compile(
     r"请帮我|帮我|统计|查询|查看|计算|汇总|展示|分别|各大区|按大区|大区|以及|请|的|和|与|及|、|[。,.!?？！，]"
 )
-PUBLISHED_DEFINITIONS = {
-    "GMV": ("sum", ["fact_order.order_amount"]),
-    "订单数": ("count_distinct", ["fact_order.order_id"]),
-}
 
 
 class RegionalQuestionError(ValueError):
@@ -95,6 +95,29 @@ def parse_regional_question(statements: list[str]) -> RegionalPlan:
     return RegionalPlan(metrics=metrics, start_date_id=start, end_date_id=end)
 
 
+def continue_regional_period(history, answer: str, version: str | None) -> str:
+    if history is None:
+        raise ClarificationError("找不到关联的查询记录。", 404)
+    context = history.result_context or {}
+    if history.status != "done" or context.get("knowledge_version") != version:
+        raise ClarificationError("原结果已不可用于继续分析，请重新查询。", 409)
+    metrics = [metric.get("name") for metric in context.get("metrics", [])]
+    period = re.sub(r"\s+", "", unicodedata.normalize("NFKC", answer).casefold())
+    period = re.sub(r"^[，,。 ]*(?:改为|改成|调整为)", "", period).strip("。，,")
+    if not metrics or any(metric not in EXPECTED_CALCULATIONS for metric in metrics):
+        raise ClarificationError("原记录不是可续问的企业试点指标。", 409)
+    try:
+        match = PERIOD.fullmatch(period)
+        if match is None:
+            raise ValueError("expected one reporting period")
+        period_bounds(match)
+    except ValueError as exc:
+        raise ClarificationError(
+            "企业续问仅支持修改为明确的年份、季度或月份。", 422
+        ) from exc
+    return f"统计{period}各大区的" + "和".join(metrics)
+
+
 async def regional_events(
     statements: list[str], access: QueryAccess, meta_repository, warehouse, telemetry
 ):
@@ -117,30 +140,8 @@ async def regional_events(
     step = "执行SQL"
     yield {"type": "progress", "step": step, "status": "running"}
     with telemetry.phase("run_regional_query"):
-        catalog = {
-            metric["name"]: metric
-            for metric in await meta_repository.get_published_metrics()
-        }
-        projections = {}
-        definitions = []
-        for name in plan.metrics:
-            metric = catalog.get(name, {})
-            calculation = MetricCalculation.model_validate(
-                metric.get("calculation") or {}
-            )
-            columns = metric.get("relevant_columns")
-            if (calculation.operation, columns) != PUBLISHED_DEFINITIONS[name]:
-                raise ValueError("已发布的试点指标口径需要管理员核对")
-            projections[name] = calculation.formula(columns, table_alias="f")
-            definitions.append(
-                {
-                    "name": name,
-                    "definition": metric["description"],
-                    "formula": calculation.formula(columns),
-                    "grain": calculation.grain,
-                }
-            )
-
+        catalog = await meta_repository.get_published_metrics()
+        projections, definitions = regional_projections(catalog, plan.metrics)
         rows, truncated, sql = await warehouse.run_regional_metrics(
             projections,
             region_ids=access.region_ids,

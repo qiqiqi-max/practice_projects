@@ -531,3 +531,486 @@ def test_duplicate_region_dimension_does_not_amplify_scoped_orders():
         with pytest.raises(ValueError, match="名称映射"):
             asyncio.run(query())
     engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("query", "kind", "end_status"),
+    [
+        ("统计2025年第一季度各大区的GMV和订单数", "result", None),
+        ("统计2025年1月各大区订单数", "result", None),
+        ("查询2025年2月各大区销售额", "result", None),
+        ("查看2025年3月大区成交额", "result", None),
+        ("2025年Q1 GMV", "result", None),
+        ("2025 年第 1 季度 订单量", "result", None),
+        ("统计2025年各大区销售总额和订单量", "result", None),
+        ("统计2024年各大区GMV", "empty", None),
+        ("统计2030年1月各大区订单量", "empty", None),
+        ("2024年第四季度订单数", "empty", None),
+        ("GMV", "assessment", "clarify"),
+        ("各大区订单量", "assessment", "clarify"),
+        ("统计2025年13月各大区订单数", "assessment", "clarify"),
+        ("统计2025年0月各大区GMV", "assessment", "clarify"),
+        ("统计2025年1月和2025年2月GMV", "assessment", "clarify"),
+        ("统计9999年各大区GMV", "assessment", "clarify"),
+        ("统计2025年2月各品牌GMV", "assessment", "unsupported"),
+        ("统计2025年2月各地区退货率", "assessment", "unsupported"),
+        ("统计2025年2月的客单价", "assessment", "unsupported"),
+        ("统计2025年2月的销量", "assessment", "unsupported"),
+        ("按2025年1月商品排行", "assessment", "unsupported"),
+        ("统计2025年1月的GMV同比", "assessment", "unsupported"),
+        ("查看2025年1月客户数量", "assessment", "unsupported"),
+        ("统计2025年1月华东GMV", "assessment", "unsupported"),
+    ],
+)
+def test_offline_question_matrix(pilot, query, kind, end_status):
+    app, issuer, _ = pilot
+    with TestClient(app, base_url=PUBLIC) as analyst:
+        assert issuer.login(analyst, "north-user").status_code == 303
+        event = terminal(
+            analyst.post("/api/query", json={"query": query}, headers=csrf(analyst))
+        )
+        if kind == "empty":
+            assert event["type"] == "result" and event["data"] == []
+        elif kind == "result":
+            assert event["type"] == "result" and event["data"]
+            assert {row["大区"] for row in event["data"]} == {"华北"}
+            assert all(
+                metric["contract_version"] == "regional-orders-v1"
+                for metric in event["result_context"]["metrics"]
+            )
+        else:
+            assert event["type"] == kind
+            assert event["status"] == end_status
+            assert "data" not in event
+
+
+@pytest.mark.parametrize(
+    ("subject", "operation", "expected"),
+    [
+        ("north-user", "export", 200),
+        ("east-user", "export", 404),
+        ("admin-user", "export", 404),
+        (None, "export", 401),
+        ("north-user", "export_without_csrf", 403),
+        ("north-user", "continue", 200),
+        ("east-user", "continue", 404),
+        ("admin-user", "continue", 404),
+        (None, "continue", 401),
+        ("north-user", "continue_unsupported", 422),
+        ("north-user", "history", 200),
+        ("east-user", "history", 404),
+        ("admin-user", "history", 404),
+        (None, "history", 401),
+    ],
+)
+def test_completed_query_authorization_matrix(pilot, subject, operation, expected):
+    app, issuer, _ = pilot
+    with (
+        TestClient(app, base_url=PUBLIC) as owner,
+        TestClient(app, base_url=PUBLIC) as actor,
+    ):
+        assert issuer.login(owner, "north-user").status_code == 303
+        result = terminal(
+            owner.post("/api/query", json={"query": QUESTION}, headers=csrf(owner))
+        )
+        history_id = result["history_id"]
+        if subject:
+            assert issuer.login(actor, subject).status_code == 303
+        headers = csrf(actor) if subject else {}
+        if operation == "history":
+            response = actor.get(f"/api/query/history/{history_id}")
+        elif operation.startswith("export"):
+            response = actor.post(
+                f"/api/query/history/{history_id}/export",
+                headers=headers if operation == "export" else {},
+            )
+            if expected == 200:
+                assert response.headers["cache-control"] == "no-store"
+                assert response.json()["result"] == result["data"]
+        else:
+            response = actor.post(
+                "/api/query",
+                headers=headers,
+                json={
+                    "query": "改为2025年1月"
+                    if operation == "continue"
+                    else "按商品分类",
+                    "analysis_history_id": history_id,
+                },
+            )
+            if expected == 200:
+                event = terminal(response)
+                assert event["type"] == "result"
+                assert event["result_context"]["date_filters"] == [
+                    "20250101 ≤ 日期 < 20250201"
+                ]
+                assert {row["大区"] for row in event["data"]} == {"华北"}
+        assert response.status_code == expected
+
+
+@pytest.mark.parametrize("change", ["regions", "member_removed", "role", "invalid"])
+def test_policy_file_changes_invalidate_active_sessions(pilot, tmp_path, change):
+    app, issuer, _ = pilot
+    settings = app.state.pilot_auth.settings
+    path = tmp_path / "active-policy.yaml"
+    snapshot = settings.policy.model_dump(mode="json")
+    path.write_text(yaml.safe_dump(snapshot), encoding="utf-8")
+    settings.policy_path = path
+    with TestClient(app, base_url=PUBLIC) as north:
+        assert issuer.login(north, "north-user").status_code == 303
+        headers = csrf(north)
+        event = terminal(
+            north.post("/api/query", json={"query": QUESTION}, headers=headers)
+        )
+        history = f"/api/query/history/{event['history_id']}"
+        assert north.get(history).status_code == 200
+        if change == "regions":
+            snapshot["departments"]["north"]["regions"] = ["R006"]
+        elif change == "member_removed":
+            del snapshot["members"]["north-user"]
+        elif change == "role":
+            snapshot["members"]["north-user"]["role"] = "admin"
+        path.write_text(
+            "departments: [" if change == "invalid" else yaml.safe_dump(snapshot),
+            encoding="utf-8",
+        )
+        assert north.post(history + "/export", headers=headers).status_code == 401
+        assert north.get(history).status_code == 401
+        assert north.get("/api/auth/session").json() == {"mode": "oidc", "user": None}
+        if change == "regions":
+            assert issuer.login(north, "north-user").status_code == 303
+            assert north.get(history).status_code == 404
+            assert (
+                north.post(history + "/export", headers=csrf(north)).status_code == 404
+            )
+
+
+def test_warehouse_failure_is_an_explicit_safe_terminal_event(pilot, monkeypatch):
+    from app.repositories.mysql.dw.dw_mysql_repository import DWMySQLRepository
+
+    async def unavailable(*_args, **_kwargs):
+        raise RuntimeError("fixture store detail")
+
+    monkeypatch.setattr(DWMySQLRepository, "run_regional_metrics", unavailable)
+    app, issuer, _ = pilot
+    with TestClient(app, base_url=PUBLIC) as analyst:
+        assert issuer.login(analyst, "north-user").status_code == 303
+        event = terminal(
+            analyst.post("/api/query", json={"query": QUESTION}, headers=csrf(analyst))
+        )
+        assert event["type"] == "error"
+        assert "fixture store detail" not in event["message"]
+
+
+def test_live_stream_rechecks_permissions_before_returning_data(pilot, monkeypatch):
+    from app.repositories.mysql.dw.dw_mysql_repository import DWMySQLRepository
+
+    app, issuer, _ = pilot
+    original = DWMySQLRepository.run_regional_metrics
+
+    async def revoked_in_flight(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        app.state.pilot_auth.settings.policy.members.pop("north-user")
+        return result
+
+    monkeypatch.setattr(DWMySQLRepository, "run_regional_metrics", revoked_in_flight)
+    with TestClient(app, base_url=PUBLIC) as analyst:
+        assert issuer.login(analyst, "north-user").status_code == 303
+        event = terminal(
+            analyst.post("/api/query", json={"query": QUESTION}, headers=csrf(analyst))
+        )
+        assert event["code"] == "authorization_changed"
+        assert "data" not in event
+
+
+def test_pilot_backup_restore_and_rollback_rehearsal(pilot, tmp_path, monkeypatch):
+    """Real query, release and probe routes using copied synthetic SQLite stores."""
+    import asyncio
+    import shutil
+    import sqlite3
+    from contextlib import asynccontextmanager, closing
+    from types import SimpleNamespace
+
+    from app.api.lifespan import refresh_knowledge_readiness
+    from app.api.routers import admin_router as admin_module
+    from app.api.routers.health_router import health_router
+    from app.clients.mysql_client_manager import (
+        dw_mysql_client_manager,
+        meta_mysql_client_manager,
+    )
+    from app.clients.qdrant_client_manager import qdrant_client_manager
+    from app.conf.app_config import app_config
+    from app.core.knowledge_lock import hold_knowledge_lock
+    from app.core.maintenance import maintenance
+    from app.models.knowledge_catalog import KnowledgeCatalogMySQL
+    from app.repositories.es import value_es_repository
+    from app.repositories.qdrant.column_qdrant_repository import ColumnQdrantRepository
+    from app.repositories.qdrant.metric_qdrant_repository import MetricQdrantRepository
+    from app.services.admin_knowledge import AdminKnowledgeService
+
+    app, issuer, meta = pilot
+    app.include_router(health_router)
+    settings = app.state.pilot_auth.settings
+    current_policy = tmp_path / "current-policy.yaml"
+    policy = settings.policy.model_dump(mode="json")
+    current_policy.write_text(yaml.safe_dump(policy), encoding="utf-8")
+    settings.policy_path = current_policy
+    live_store = tmp_path / "knowledge"
+    live_store.mkdir()
+    service = AdminKnowledgeService(tmp_path / "unused.yaml", live_store)
+    service.enforce_pilot_contract = True
+    versions = ("a" * 32, "b" * 32)
+    metrics = yaml.safe_load(
+        (ROOT / "conf" / "meta_config.yaml").read_text(encoding="utf-8")
+    )["metrics"]
+    KnowledgeCatalogMySQL.__table__.create(meta)
+    with Session(meta) as db:
+        db.add_all(
+            KnowledgeCatalogMySQL(
+                version=version,
+                document={"tables": {}, "columns": {}, "metrics": metrics},
+            )
+            for version in versions
+        )
+        db.commit()
+    counts = {
+        "tables": 0,
+        "columns": 0,
+        "metrics": len(metrics),
+        "column_vectors": 0,
+        "metric_vectors": 0,
+        "values": 0,
+    }
+    state = service._state()
+    state["active_version"] = versions[0]
+    state["versions"] = {
+        name: {"id": name, "ready_at": "fixture", "counts": counts} for name in versions
+    }
+    service._save_state(state)
+
+    class Vectors:
+        def __init__(self, manifests):
+            self.manifests = manifests
+
+        async def get_collection(self, collection):
+            if not (self.manifests / f"{collection}.idx").is_file():
+                raise ValueError("fixture collection missing")
+            settings = SimpleNamespace(
+                vectors=SimpleNamespace(size=app_config.qdrant.embedding_size)
+            )
+            return SimpleNamespace(config=SimpleNamespace(params=settings))
+
+        async def count(self, collection_name, exact=True):
+            await self.get_collection(collection_name)
+            return SimpleNamespace(count=0)
+
+    class Values:
+        def __init__(self, _client, *, version):
+            self.version = version
+
+        async def count(self):
+            if not (vectors.manifests / f"{self.version}.values").is_file():
+                raise ValueError("fixture values missing")
+            return 0
+
+    vectors = Vectors(live_store)
+    for version in versions:
+        for repository in (ColumnQdrantRepository, MetricQdrantRepository):
+            name = repository(vectors, version).collection_name
+            (live_store / f"{name}.idx").write_text("fixture", encoding="utf-8")
+        (live_store / f"{version}.values").write_text("fixture", encoding="utf-8")
+    monkeypatch.setattr(qdrant_client_manager, "client", vectors)
+    monkeypatch.setattr(value_es_repository, "ValueESRepository", Values)
+    audit_events = []
+    monkeypatch.setattr(
+        admin_module,
+        "audit",
+        SimpleNamespace(record=lambda *event: audit_events.append(event)),
+    )
+
+    def bind(app, service, meta_engine, dw_engine):
+        def factory(engine):
+            @asynccontextmanager
+            async def session_scope():
+                with Session(engine) as session:
+                    yield DatabaseSession(session)
+
+            return session_scope
+
+        def dependency(engine):
+            async def session_dependency():
+                async with factory(engine)() as session:
+                    yield session
+
+            return session_dependency
+
+        app.dependency_overrides[get_meta_session] = dependency(meta_engine)
+        app.dependency_overrides[get_dw_session] = dependency(dw_engine)
+        app.dependency_overrides[get_knowledge_version] = service.pin_active_version
+        monkeypatch.setattr(
+            meta_mysql_client_manager, "session_factory", factory(meta_engine)
+        )
+        monkeypatch.setattr(
+            dw_mysql_client_manager, "session_factory", factory(dw_engine)
+        )
+        monkeypatch.setattr(admin_module, "knowledge_service", service)
+
+    def verify_start(service):
+        service.recover()
+        asyncio.run(refresh_knowledge_readiness(service))
+
+    def backup_database(source, target):
+        with (
+            closing(sqlite3.connect(source)) as src,
+            closing(sqlite3.connect(target)) as dst,
+        ):
+            src.backup(dst)
+            assert dst.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+
+    def run(client):
+        return terminal(
+            client.post("/api/query", json={"query": QUESTION}, headers=csrf(client))
+        )
+
+    def assert_healthy(client, *, ready=True):
+        assert client.get("/healthz").json() == {"status": "alive"}
+        response = client.get("/readyz")
+        assert response.status_code == (200 if ready else 503)
+        assert response.json() == {"status": "ready" if ready else "unavailable"}
+
+    dw_path = tmp_path / "dw.sqlite"
+    dw = create_engine(f"sqlite:///{dw_path.as_posix()}")
+    saved = tmp_path / "backup"
+    saved.mkdir()
+    try:
+        bind(app, service, meta, dw)
+        verify_start(service)
+        with (
+            TestClient(app, base_url=PUBLIC) as north,
+            TestClient(app, base_url=PUBLIC) as east,
+            TestClient(app, base_url=PUBLIC) as admin,
+        ):
+            assert_healthy(north)
+            for client, subject in (
+                (north, "north-user"),
+                (east, "east-user"),
+                (admin, "admin-user"),
+            ):
+                assert issuer.login(client, subject).status_code == 303
+            first = run(north)
+            second = run(east)
+            assert first["result_context"]["knowledge_version"] == versions[0]
+            assert first["data"] != second["data"]
+            headers = csrf(admin)
+            selection = {"expected_active": versions[0], "expected_epoch": 0}
+            assert (
+                north.post(
+                    f"/api/admin/releases/{versions[1]}/activate",
+                    json=selection,
+                    headers=csrf(north),
+                ).status_code
+                == 403
+            )
+            assert (
+                admin.post(
+                    f"/api/admin/releases/{versions[1]}/activate",
+                    json=selection,
+                    headers=headers,
+                ).json()["active_version"]
+                == versions[1]
+            )
+            assert run(north)["result_context"]["knowledge_version"] == versions[1]
+
+            with hold_knowledge_lock(live_store):
+                backup_database(tmp_path / "meta.sqlite", saved / "meta.sqlite")
+                backup_database(dw_path, saved / "dw.sqlite")
+                shutil.copytree(
+                    live_store,
+                    saved / "knowledge",
+                    ignore=shutil.ignore_patterns("knowledge.lock"),
+                )
+                shutil.copy2(current_policy, saved / "policy-evidence.yaml")
+
+            (live_store / f"{versions[1]}.values").unlink()
+            verify_start(service)
+            assert_healthy(north, ready=False)
+            assert (
+                north.post(
+                    "/api/query", json={"query": QUESTION}, headers=csrf(north)
+                ).status_code
+                == 409
+            )
+            rollback = admin.post(
+                "/api/admin/releases/rollback",
+                json={"expected_active": versions[1], "expected_epoch": 1},
+                headers=headers,
+            )
+            assert rollback.status_code == 200
+            assert rollback.json()["active_version"] == versions[0]
+            assert_healthy(north)
+            recovered = run(north)
+            assert recovered["data"] == first["data"]
+            assert recovered["result_context"]["knowledge_version"] == versions[0]
+
+        # Restore into new stores, not over the active files. Archived access
+        # policy is evidence only; a later revocation must survive a restore.
+        del policy["members"]["east-user"]
+        current_policy.write_text(yaml.safe_dump(policy), encoding="utf-8")
+        restored = tmp_path / "restored"
+        restored.mkdir()
+        backup_database(saved / "meta.sqlite", restored / "meta.sqlite")
+        backup_database(saved / "dw.sqlite", restored / "dw.sqlite")
+        shutil.copytree(saved / "knowledge", restored / "knowledge")
+        restored_meta = create_engine(
+            f"sqlite:///{(restored / 'meta.sqlite').as_posix()}"
+        )
+        restored_dw = create_engine(f"sqlite:///{(restored / 'dw.sqlite').as_posix()}")
+        try:
+            restored_service = AdminKnowledgeService(
+                tmp_path / "unused.yaml", restored / "knowledge"
+            )
+            restored_service.enforce_pilot_contract = True
+            vectors.manifests = restored_service.state_dir
+            fresh_app = FastAPI()
+            configure_pilot_auth(fresh_app, settings)
+            fresh_app.state.pilot_auth.client.client_kwargs["transport"] = (
+                httpx.MockTransport(issuer.handler)
+            )
+            for router in (query_router, admin_router, health_router):
+                fresh_app.include_router(router)
+            bind(fresh_app, restored_service, restored_meta, restored_dw)
+            verify_start(restored_service)
+            with (
+                TestClient(fresh_app, base_url=PUBLIC) as north,
+                TestClient(fresh_app, base_url=PUBLIC) as revoked,
+                TestClient(fresh_app, base_url=PUBLIC) as admin,
+            ):
+                assert_healthy(north)
+                assert issuer.login(revoked, "east-user").status_code == 403
+                assert revoked.get("/api/query/history").status_code == 401
+                assert issuer.login(north, "north-user").status_code == 303
+                assert issuer.login(admin, "admin-user").status_code == 303
+                assert (
+                    admin.get("/api/admin/releases").json()["active_version"]
+                    == versions[1]
+                )
+                north_record = f"/api/query/history/{first['history_id']}"
+                east_record = f"/api/query/history/{second['history_id']}"
+                assert north.get(north_record).json()["result"] == first["data"]
+                assert north.get(east_record).status_code == 404
+                assert admin.get(east_record).status_code == 404
+                assert (
+                    north.post(north_record + "/export", headers=csrf(north)).json()[
+                        "result"
+                    ]
+                    == first["data"]
+                )
+                assert run(north)["data"] == first["data"]
+                assert run(north)["result_context"]["knowledge_version"] == versions[1]
+            assert len(audit_events) == 2
+        finally:
+            restored_meta.dispose()
+            restored_dw.dispose()
+    finally:
+        dw.dispose()
+        maintenance.set_available(True)

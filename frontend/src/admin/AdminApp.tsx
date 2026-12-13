@@ -16,7 +16,7 @@ const pages = [
   { id: "queries", label: "查询与审计", icon: ListChecks, description: "检索查询结果与 SQL，追踪管理操作记录。" },
 ] as const;
 
-export default function AdminApp() {
+export default function AdminApp({ enterprise = false }: { enterprise?: boolean }) {
   const [page, setPage] = useState<AdminPage>("overview");
   const [dirty, setDirty] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -68,7 +68,7 @@ export default function AdminApp() {
         {page === "model" && <SettingsPage key="model" mode="model" onDirty={setDirty} />}
         {page === "metadata" && <MetadataPage onDirty={setDirty} openBuilds={() => navigate("knowledge")} />}
         {page === "knowledge" && <KnowledgePage />}
-        {page === "queries" && <QueriesPage />}
+        {page === "queries" && <QueriesPage enterprise={enterprise} />}
         <footer className="adm-footer">智能问数 · 管理控制台</footer>
       </div></main>
     </div>

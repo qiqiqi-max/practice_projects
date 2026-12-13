@@ -29,7 +29,7 @@ export type ResultContext = {
   helpful?: boolean;
   approved?: boolean;
   estimated_rows?: number;
-  metrics: Array<{ name: string; definition: string; formula?: string; grain?: string }>;
+  metrics: Array<{ name: string; definition: string; formula?: string; grain?: string; contract_version?: string; governance?: Record<string, string> }>;
   date_filters: string[];
   department?: string;
   knowledge_version?: string;

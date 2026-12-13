@@ -4,7 +4,7 @@ import { isTruncatedSummary } from "../lib/format";
 import type { QueryHistoryItem } from "../types/agent";
 import { ResultPanel } from "./ResultPanel";
 
-function Snapshot({ id, remove }: { id: string; remove: (id: string) => void }) {
+function Snapshot({ id, remove, enterprise }: { id: string; enterprise: boolean; remove: (id: string) => void }) {
     const [item, setItem] = useState<QueryHistoryItem>();
     const [failed, setFailed] = useState(false);
     useEffect(() => {
@@ -37,6 +37,8 @@ function Snapshot({ id, remove }: { id: string; remove: (id: string) => void }) 
                     </time>
                     <ResultPanel
                         data={item.result}
+                        protectedExport={enterprise}
+                        historyId={id}
                         query={item.query}
                         sql={item.sql ?? undefined}
                         truncated={isTruncatedSummary(item.summary || "")}
@@ -50,10 +52,12 @@ function Snapshot({ id, remove }: { id: string; remove: (id: string) => void }) 
 
 export function Dashboard({
     ids,
+    enterprise = false,
     remove,
     close,
 }: {
     ids: string[];
+    enterprise?: boolean;
     remove: (id: string) => void;
     close: () => void;
 }) {
@@ -82,7 +86,7 @@ export function Dashboard({
             {ids.length ? (
                 <div className="grid gap-4 p-4 xl:grid-cols-2">
                     {ids.map((id) => (
-                        <Snapshot key={id} id={id} remove={remove} />
+                        <Snapshot key={id} id={id} enterprise={enterprise} remove={remove} />
                     ))}
                 </div>
             ) : (

@@ -31,9 +31,15 @@ export function workbook(
                 ["范围", truncated ? "结果已截断" : "已返回的全部数据"],
                 ["数据源", context?.source || "默认数仓"],
                 ["版本", context?.knowledge_version],
-                ...(context?.metrics || []).map((m) => [
-                    m.name,
-                    [m.definition, m.formula].filter(Boolean).join(" · "),
+                ...(context?.department ? [["授权范围", context.department]] : []),
+                ...(context?.metrics || []).flatMap((metric) => [
+                    [metric.name, [metric.definition, metric.formula].filter(Boolean).join(" · ")],
+                    ...(metric.contract_version ? [[`${metric.name} · 试点口径版本`, metric.contract_version]] : []),
+                    ...(metric.governance ? [[
+                        `${metric.name} · 口径范围`,
+                        [metric.governance.unit, metric.governance.calendar, metric.governance.timezone,
+                            metric.governance.population, metric.governance.refunds].filter(Boolean).join("；")
+                    ]] : []),
                 ]),
                 ...(context?.date_filters || []).map((value) => ["日期筛选", value]),
                 ...(context?.insights || []).map((value) => ["分析", value]),

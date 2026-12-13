@@ -36,6 +36,20 @@ from app.repositories.qdrant.metric_qdrant_repository import MetricQdrantReposit
 from app.services.admin_runtime import knowledge_service
 
 
+async def refresh_knowledge_readiness(service) -> None:
+    """Validate the selected version and update the shared readiness gate."""
+    try:
+        async with asyncio.timeout(15):
+            await service.verify_active()
+    except Exception as exc:
+        maintenance.set_available(False)
+        logger.error(
+            "当前知识库版本校验失败（{}）；请从后台切换版本", type(exc).__name__
+        )
+    else:
+        maintenance.set_available(True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     with hold_knowledge_lock(knowledge_service.state_dir):
@@ -142,17 +156,12 @@ async def _run_lifespan(app: FastAPI):
         if missing:
             raise RuntimeError("完整模式依赖检查失败：" + "、".join(missing))
 
-    if not initialize_legacy or (
-        not app_config.demo_mode and not app_config.local_mode
+    if (
+        knowledge_service.enforce_pilot_contract
+        or not initialize_legacy
+        or (not app_config.demo_mode and not app_config.local_mode)
     ):
-        try:
-            async with asyncio.timeout(15):
-                await knowledge_service.verify_active()
-        except Exception as exc:
-            maintenance.set_available(False)
-            logger.error(
-                "当前知识库版本校验失败（{}），请在后台切换版本", type(exc).__name__
-            )
+        await refresh_knowledge_readiness(knowledge_service)
 
     # yield 之前是启动逻辑，yield 之后是关闭逻辑；中间阶段由 FastAPI 正常处理请求
     try:

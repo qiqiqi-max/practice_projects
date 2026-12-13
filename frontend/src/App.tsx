@@ -549,7 +549,7 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
           </div>
         </header>
 
-        {dashboard && <Dashboard ids={pins} remove={togglePin} close={()=>setDashboard(false)} />}
+        {dashboard && <Dashboard enterprise={enterprise} ids={pins} remove={togglePin} close={()=>setDashboard(false)} />}
         {loadingHistoryId && <div role="status" className="border-b border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">正在加载历史结果…</div>}
         {historyError && (
           <div role="alert" className="flex items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
@@ -560,7 +560,7 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
 
         <div className="query-command shrink-0">
           <div className="workbench-frame mx-auto px-3 sm:px-6">
-            {analysis && <div className="mb-2 flex items-center gap-2 text-sm text-brand-700"><span className="truncate">继续分析 · {analysis.question}</span><button className="shrink-0 underline" onClick={()=>setAnalysis(null)}>取消关联</button></div>}
+            {analysis && <div className="mb-2 flex items-center gap-2 text-sm text-brand-700"><span className="truncate">继续分析 · {enterprise ? "输入新的年份、季度或月份" : analysis.question}</span><button className="shrink-0 underline" onClick={()=>setAnalysis(null)}>取消关联</button></div>}
             <Composer
               value={draft}
               onChange={setDraft}
@@ -582,8 +582,8 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
             <div className="workbench-frame mx-auto w-full px-3 py-2 sm:px-6 sm:py-3">
               <div className="query-thread">
                 {messages.map((message) => (
-                  <MessageBubble key={message.id} message={message} pinned={pins.includes(message.historyId || "")} togglePin={togglePin}
-                    onFollow={!enterprise && !isStreaming && !pendingParentHistoryId && message.historyId && message.resultContext?.source ? suggestion => {
+                  <MessageBubble key={message.id} enterprise={enterprise} message={message} pinned={pins.includes(message.historyId || "")} togglePin={togglePin}
+                    onFollow={!isStreaming && !pendingParentHistoryId && message.historyId && message.resultContext?.source ? suggestion => {
                       setSource(message.resultContext!.source!);
                       setAnalysis({id:message.historyId!,question:message.query || message.content});
                       setDraft(suggestion);

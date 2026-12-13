@@ -239,9 +239,124 @@ def smoke(browser, width):
     print(f"Passed {width}px")
 
 
+def pilot_smoke(browser, width):
+    page = browser.new_page(
+        viewport={"width": width, "height": 820}, reduced_motion="reduce"
+    )
+    page.set_default_timeout(5000)
+    exports = []
+    requests = []
+    history_id = "ea332135-8604-4d7b-9ca6-f05cb971325f"
+    question = "统计2025年第一季度各大区的GMV"
+    token = "offline-fixture-csrf"
+    result_context = {
+        "metrics": [
+            {
+                "name": "GMV",
+                "definition": "试点成交金额",
+                "contract_version": "regional-orders-v1",
+            }
+        ],
+        "date_filters": ["20250101 ≤ 日期 < 20250401"],
+        "knowledge_version": "fixture-v1",
+        "source": "default",
+    }
+    row = {"大区": "华北", "GMV": 12}
+    item = {
+        "id": history_id,
+        "query": question,
+        "result": [row],
+        "result_context": result_context,
+        "status": "done",
+        "sql": "SELECT 1",
+        "row_count": 1,
+        "summary": "查询完成",
+        "created_at": "2025-04-01T00:00:00",
+        "updated_at": "2025-04-01T00:00:00",
+    }
+
+    def route(handler):
+        request = handler.request
+        path = urlsplit(request.url).path
+        if path == "/api/auth/session":
+            handler.fulfill(
+                json={
+                    "mode": "oidc",
+                    "csrf_token": token,
+                    "session_marker": "fixture",
+                    "expires_in": 720,
+                    "user": {
+                        "id": "fixture",
+                        "name": "模拟用户",
+                        "department": "华北运营",
+                        "role": "analyst",
+                    },
+                }
+            )
+        elif path == "/api/query/sources":
+            handler.fulfill(json=["default"])
+        elif path == "/api/query/history":
+            handler.fulfill(json=[item] if requests else [])
+        elif path == f"/api/query/history/{history_id}/export":
+            exports.append((request.method, request.headers.get("x-csrf-token")))
+            if len(exports) == 1:
+                handler.fulfill(status=404)
+            else:
+                handler.fulfill(json={**item, "result": [{**row, "GMV": 42}]})
+        elif path == "/api/query":
+            requests.append(request.post_data_json)
+            handler.fulfill(
+                body="data: "
+                + json.dumps(
+                    {
+                        "type": "result",
+                        "history_id": history_id,
+                        "data": [row],
+                        "result_context": result_context,
+                        "sql": item["sql"],
+                    }
+                )
+                + "\n\n",
+                content_type="text/event-stream",
+            )
+        elif path == "/" or path.startswith("/assets/"):
+            handler.fulfill(path=DIST / (path.lstrip("/") or "index.html"))
+        else:
+            handler.fulfill(status=404)
+
+    page.route("**/*", route)
+    page.goto("http://localhost/")
+    textbox = page.locator("#query-input")
+    textbox.fill(question)
+    textbox.press("Enter")
+    export = page.get_by_role("button", name="导出 Excel")
+    export.click()
+    expect(page.get_by_role("alert", name="")).to_contain_text("无法复制或导出")
+    with page.expect_download() as download:
+        export.click()
+    with download.value.path().open("rb") as data:
+        book = load_workbook(data)
+        assert book.worksheets[0]["B2"].value == 42  # Not the value already on screen.
+        assert ("GMV · 试点口径版本", "regional-orders-v1") in [
+            tuple(row) for row in book.worksheets[1].values
+        ]
+        book.close()
+    assert exports == [("POST", token), ("POST", token)]
+    page.get_by_role("button", name="调整统计期间").click()
+    expect(textbox).to_be_focused()
+    textbox.fill("2025年1月")
+    textbox.press("Enter")
+    expect(export).to_have_count(2)
+    assert requests[-1]["analysis_history_id"] == history_id
+    assert requests[-1]["query"] == "2025年1月"
+    page.close()
+    print(f"Passed enterprise authorization and export {width}px")
+
+
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         for width in (1440, 390):
             smoke(browser, width)
+            pilot_smoke(browser, width)
         browser.close()

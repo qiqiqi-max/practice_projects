@@ -14,8 +14,9 @@ import {
   Table as TableIcon,
 } from "lucide-react";
 import { useId, useMemo, useState, type KeyboardEvent } from "react";
+import { fetchAuthorizedExport } from "../lib/agentApi";
 import { downloadText, useCopy } from "../lib/browser";
-import { cn } from "../lib/format";
+import { cn, isTruncatedSummary } from "../lib/format";
 import {
   csvFileName,
   describeColumns,
@@ -26,7 +27,7 @@ import {
   toCsv,
   toTsv,
 } from "../lib/resultData";
-import type { ResultContext } from "../types/agent";
+import type { QueryHistoryItem, ResultContext } from "../types/agent";
 import { ResultChart } from "./ResultChart";
 import { ResultTable } from "./ResultTable";
 import { exportExcel } from "../lib/workbook";
@@ -36,6 +37,9 @@ type Tab = "overview" | "table" | "sql";
 
 type ResultPanelProps = {
   data: unknown;
+  protectedExport?: boolean;
+  loadAuthorizedExport?: () => Promise<QueryHistoryItem>;
+  historyId?: string;
   truncated?: boolean;
   sql?: string;
   query?: string;
@@ -62,7 +66,7 @@ function KpiMetricsGrid({ items }: { items: Array<{ label: string; value: number
   );
 }
 
-export function ResultPanel({ data, truncated = false, sql, query = "", resultContext }: ResultPanelProps) {
+export function ResultPanel({ data, truncated = false, sql, query = "", resultContext, protectedExport = false, historyId, loadAuthorizedExport }: ResultPanelProps) {
   const { rows, columns, plan, kpis } = useMemo(() => {
     const rows = normalizeRows(data);
     return { rows, columns: describeColumns(rows), plan: planChart(rows), kpis: kpiValues(rows) };
@@ -95,16 +99,34 @@ export function ResultPanel({ data, truncated = false, sql, query = "", resultCo
 
   const [showAll,setShowAll] = useState(false);
   const changes = resultContext?.comparisons ?? [];
-  const [excelError,setExcelError]=useState(false);
-  const onCopy = () =>
-    void copy(tab === "sql" ? (sql ?? "") : toTsv(rows, columns.map((c) => c.name)));
-
-  const onExport = () =>
-    downloadText(
-      csvFileName(query, new Date()),
-      toCsv(rows, columns.map((column) => column.name)),
-      "text/csv;charset=utf-8",
-    );
+  const [actionError, setActionError] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const runAction = async (action: "copy" | "csv" | "excel") => {
+    setActionError(false);
+    setActionBusy(true);
+    try {
+      if (protectedExport && !historyId) throw new Error("Missing authorized history");
+      const verified = loadAuthorizedExport
+        ? await loadAuthorizedExport()
+        : protectedExport ? await fetchAuthorizedExport(historyId!) : null;
+      const exportRows = verified ? normalizeRows(verified.result) : rows;
+      const names = describeColumns(exportRows).map((column) => column.name);
+      const exportQuery = verified ? verified.query : query;
+      if (action === "copy") {
+        await copy(tab === "sql" ? (verified ? verified.sql ?? "" : sql ?? "") : toTsv(exportRows, names));
+      } else if (action === "csv") {
+        downloadText(csvFileName(exportQuery, new Date()), toCsv(exportRows, names), "text/csv;charset=utf-8");
+      } else {
+        await exportExcel(exportRows, exportQuery,
+          verified ? verified.result_context ?? undefined : resultContext,
+          verified ? isTruncatedSummary(verified.summary) : truncated);
+      }
+    } catch {
+      setActionError(true);
+    } finally {
+      setActionBusy(false);
+    }
+  };
 
   return (
     <div className="query-result mt-2">
@@ -140,18 +162,15 @@ export function ResultPanel({ data, truncated = false, sql, query = "", resultCo
           })}
         </div>
 
-        {excelError && <span className="text-sm text-rose-700" role="alert">Excel 导出失败，请重试。</span>}
+        {actionError && <span className="text-sm text-rose-700" role="alert">无法复制或导出。请刷新查询或确认账户权限。</span>}
         {/* 右侧动作工具 */}
         <div className="flex flex-wrap items-center gap-1.5 text-sm sm:gap-2">
-          <button type="button" className="result-export" disabled={!rows.length} onClick={()=>{
-            setExcelError(false);
-            void exportExcel(rows,query,resultContext,truncated).catch(()=>setExcelError(true));
-          }}><Download className="h-4 w-4" aria-hidden="true" /> 导出 Excel</button>
+          <button type="button" className="result-export" disabled={actionBusy || !rows.length} onClick={() => void runAction("excel")}><Download className="h-4 w-4" aria-hidden="true" /> 导出 Excel</button>
           <div className="flex items-center">
             <button
               type="button"
-              onClick={onCopy}
-              disabled={tab === "sql" ? !sql : rows.length === 0}
+              onClick={() => void runAction("copy")}
+              disabled={actionBusy || (tab === "sql" ? !sql : rows.length === 0)}
               className="inline-flex min-h-11 items-center gap-1.5 px-2 py-2 text-sm text-slate-700 sm:gap-2 sm:px-3 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
               title="复制数据"
             >
@@ -163,8 +182,8 @@ export function ResultPanel({ data, truncated = false, sql, query = "", resultCo
 
             <button
               type="button"
-              onClick={onExport}
-              disabled={rows.length === 0}
+              onClick={() => void runAction("csv")}
+              disabled={actionBusy || rows.length === 0}
               className="inline-flex min-h-11 items-center gap-1.5 px-2 py-2 text-sm text-slate-700 sm:gap-2 sm:px-3 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
               title="导出 CSV"
             >
@@ -204,6 +223,8 @@ export function ResultPanel({ data, truncated = false, sql, query = "", resultCo
             {resultContext.metrics.map((metric) => (
               <div key={metric.name}>
                 <p><strong>{metric.name}</strong> {metric.definition}</p>
+                {metric.contract_version && <p>试点口径版本 · {metric.contract_version}</p>}
+                {metric.governance && <p className="text-slate-600">{metric.governance.unit}；{metric.governance.calendar}；{metric.governance.timezone}；{metric.governance.population}；{metric.governance.refunds}。</p>}
                 {metric.grain && <p>统计粒度 · {metric.grain}</p>}
                 {metric.formula && <code className="break-all text-xs text-slate-600">{metric.formula}</code>}
               </div>
