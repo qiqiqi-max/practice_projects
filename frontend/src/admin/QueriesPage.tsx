@@ -7,12 +7,12 @@ import { isTruncatedSummary } from "../lib/format";
 import type { QueryHistorySummary } from "../types/agent";
 import { Badge, Empty, Field, LoadError, Loading, Modal, Notice, Section, dateTime, errorMessage, navigateTabs, useResource } from "./shared";
 
-export function QueriesPage() {
+export function QueriesPage({ enterprise = false }: { enterprise?: boolean }) {
   const [tab, setTab] = useState<"queries" | "audit">("queries");
-  return <div className="adm-stack"><div className="adm-tabs" role="tablist" aria-label="记录类型" onKeyDown={navigateTabs}><button role="tab" tabIndex={tab === "queries" ? 0 : -1} aria-selected={tab === "queries"} onClick={() => setTab("queries")}>查询记录</button><button role="tab" tabIndex={tab === "audit" ? 0 : -1} aria-selected={tab === "audit"} onClick={() => setTab("audit")}>操作审计</button></div>{tab === "queries" ? <QueryHistory /> : <AuditHistory />}</div>;
+  return <div className="adm-stack"><div className="adm-tabs" role="tablist" aria-label="记录类型" onKeyDown={navigateTabs}><button role="tab" tabIndex={tab === "queries" ? 0 : -1} aria-selected={tab === "queries"} onClick={() => setTab("queries")}>查询记录</button><button role="tab" tabIndex={tab === "audit" ? 0 : -1} aria-selected={tab === "audit"} onClick={() => setTab("audit")}>操作审计</button></div>{tab === "queries" ? <QueryHistory enterprise={enterprise} /> : <AuditHistory />}</div>;
 }
 
-function QueryHistory() {
+function QueryHistory({ enterprise }: { enterprise: boolean }) {
   const [page, setPage] = useState(1);
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
@@ -41,11 +41,11 @@ function QueryHistory() {
       {resource.error && <div className="adm-section-body"><LoadError message={resource.error} retry={resource.refresh} /></div>}
       {resource.loading ? <Loading label="正在读取查询记录…" /> : resource.data && <><div className="adm-table-scroll"><table className="adm-table"><thead><tr><th>问题 / 摘要</th><th>状态</th><th>结果行数</th><th>创建时间</th><th>操作</th></tr></thead><tbody>{resource.data.items.map(item => <tr key={item.id}><td className="adm-query-cell"><button className="adm-text-link" onClick={() => setSelected(item.id)}>{item.query}</button><p className={`adm-cell-description ${item.error ? "adm-danger" : "adm-muted"}`}>{item.error || item.summary || "暂无摘要"}</p></td><td><Badge value={item.status} /></td><td>{item.row_count.toLocaleString("zh-CN")}</td><td className="adm-nowrap">{dateTime(item.created_at)}</td><td><div className="adm-inline adm-nowrap"><button className="adm-icon-btn" aria-label={`查看查询 ${item.query}`} onClick={() => setSelected(item.id)}><ExternalLink size={16} /></button><button className="adm-icon-btn adm-danger" aria-label={`删除查询 ${item.query}`} title={item.status === "running" ? "运行中的查询不能删除" : "删除记录"} disabled={item.status === "running" || !!deleting} onClick={() => void remove(item)}><Trash2 size={16} /></button></div></td></tr>)}</tbody></table></div>{!resource.data.items.length && <Empty>{query || status || reviewFilter ? "没有符合筛选条件的查询记录。" : "暂无查询记录。前往问数工作台发起第一次查询。"}</Empty>}<div className="adm-pagination"><span className="adm-muted">共 {resource.data.total} 条 · 每页 {resource.data.page_size} 条</span><div className="adm-inline"><button className="adm-icon-btn" aria-label="上一页" disabled={page <= 1} onClick={() => setPage(page - 1)}><ChevronLeft size={18} /></button><span>第 {page} / {pages} 页</span><button className="adm-icon-btn" aria-label="下一页" disabled={page >= pages} onClick={() => setPage(page + 1)}><ChevronRight size={18} /></button></div></div></>}
     </Section>
-    {selected && <QueryDetail id={selected} onClose={() => setSelected(undefined)} />}
+    {selected && <QueryDetail enterprise={enterprise} id={selected} onClose={() => setSelected(undefined)} />}
   </div>;
 }
 
-function QueryDetail({ id, onClose }: { id: string; onClose: () => void }) {
+function QueryDetail({ id, onClose, enterprise }: { id: string; enterprise: boolean; onClose: () => void }) {
   const resource = useResource(signal => adminApi.query(id, signal), [id]);
   const [reviewError,setReviewError]=useState("");
   const context=resource.data?.result_context;
@@ -62,7 +62,7 @@ function QueryDetail({ id, onClose }: { id: string; onClose: () => void }) {
     <span>用户反馈 · {context?.helpful==null?"未评价":context.helpful?"有帮助":"结果有误"}</span>
     {context?.knowledge_version && context.source==="default" && resource.data.sql && <button className="adm-btn" disabled={resource.loading||context.helpful===false} onClick={()=>void review()}>{context.approved?"撤回 SQL 示例":"审核通过，加入 SQL 示例"}</button>}
     {reviewError&&<Notice kind="error">{reviewError}</Notice>}
-  </div>}{resource.data.error && <Notice kind="error">{resource.data.error}</Notice>}{running && <Notice>查询仍在执行中，详情将自动更新。</Notice>}{resource.data.response ? <AssessmentReply response={resource.data.response} /> : resource.data.status === "clarify" || resource.data.status === "unsupported" ? <Notice>{resource.data.summary || "这条记录缺少可恢复的回复，请新建分析。"}</Notice> : <ResultPanel key={resource.data.updated_at} data={resource.data.result} resultContext={resource.data.result_context ?? undefined} sql={resource.data.sql ?? undefined} query={resource.data.query} truncated={isTruncatedSummary(resource.data.summary)} />}</div>}</Modal>;
+  </div>}{resource.data.error && <Notice kind="error">{resource.data.error}</Notice>}{running && <Notice>查询仍在执行中，详情将自动更新。</Notice>}{resource.data.response ? <AssessmentReply response={resource.data.response} /> : resource.data.status === "clarify" || resource.data.status === "unsupported" ? <Notice>{resource.data.summary || "这条记录缺少可恢复的回复，请新建分析。"}</Notice> : <ResultPanel loadAuthorizedExport={enterprise ? () => adminApi.query(id) : undefined} key={resource.data.updated_at} data={resource.data.result} resultContext={resource.data.result_context ?? undefined} sql={resource.data.sql ?? undefined} query={resource.data.query} truncated={isTruncatedSummary(resource.data.summary)} />}</div>}</Modal>;
 }
 
 function AuditHistory() {

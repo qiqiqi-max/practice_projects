@@ -3,7 +3,7 @@
  * 封装后端 /api/query SSE 流式接口请求与事件解析逻辑
  */
 import type { AgentEvent, QueryHistoryItem, QueryHistorySummary } from "../types/agent";
-import { requestWithSession } from "./authApi";
+import { requestWithSession, SESSION_EXPIRED } from "./authApi";
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") ?? "";
 
@@ -69,6 +69,9 @@ async function readEvents(body: ReadableStream<Uint8Array>, onEvent: QueryOption
             for (const chunk of chunks) {
                 const event = parseSseChunk(chunk);
                 if (!event) continue;
+                if (event.type === "error" && event.code === "authorization_changed") {
+                    window.dispatchEvent(new Event(SESSION_EXPIRED));
+                }
                 onEvent(event);
                 if (event.type !== "progress") return;
             }
@@ -137,6 +140,15 @@ export async function fetchQueryHistoryDetail(
         );
     }
     return (await response.json()) as QueryHistoryItem;
+}
+
+export async function fetchAuthorizedExport(historyId: string): Promise<QueryHistoryItem> {
+    const response = await requestWithSession(
+        `${API_BASE_URL}/api/query/history/${encodeURIComponent(historyId)}/export`,
+        { method: "POST", headers: { Accept: "application/json" }, signal: AbortSignal.timeout(10_000) },
+    );
+    if (!response.ok) throw new Error("查询记录已不可导出，请刷新历史或重新登录。");
+    return response.json() as Promise<QueryHistoryItem>;
 }
 
 export async function deleteQueryHistory(historyId: string): Promise<void> {

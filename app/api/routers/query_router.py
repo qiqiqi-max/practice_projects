@@ -6,15 +6,16 @@
 路由层只处理请求体、依赖声明和响应类型，不直接创建 Repository 或执行图节点。
 """
 
+import json
 from typing import Annotated
 
 import anyio
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from app.api.dependencies import get_query_history_repository, get_query_service
-from app.api.pilot_auth import require_query_access
+from app.api.pilot_auth import pilot_auth, require_query_access
 from app.api.schemas.query_history_schema import (
     QueryHistoryItem,
     QueryHistorySummaryItem,
@@ -31,6 +32,7 @@ from app.repositories.sqlite_warehouse import SnapshotWarehouse, local_sources
 from app.services.analysis import continue_analysis
 from app.services.query_clarification import ClarificationError
 from app.services.query_service import QueryService
+from app.services.regional_query import continue_regional_period
 
 # 当前模块只维护查询相关接口，避免后续所有 API 都挤在 main.py 中
 query_router = APIRouter(dependencies=[Depends(require_query_access)])
@@ -73,6 +75,7 @@ async def sources(access: Annotated[QueryAccess | None, Depends(require_query_ac
 async def query_handler(
     # 请求体参数：FastAPI 会把前端 JSON 自动解析成 QuerySchema
     query: QuerySchema,
+    request: Request,
     # 服务依赖：FastAPI 会调用 get_query_service，递归组装它所需的仓储和客户端
     query_service: Annotated[QueryService, Depends(get_query_service)],
 ):
@@ -89,15 +92,20 @@ async def query_handler(
         query_service.dw_mysql_repository = SnapshotWarehouse(path)
         query_service.source = query.source
     if query.analysis_history_id:
-        if query_service.demo_mode or query_service.access:
+        if query_service.demo_mode and query_service.access is None:
             raise HTTPException(409, "该模式仅支持补充待澄清的问题")
         parent = await query_service.query_history_repository.get_by_id(
             query.analysis_history_id
         )
         try:
-            query.query = continue_analysis(
-                parent, query.query, query_service.knowledge_version, query.source
-            )
+            if query_service.access:
+                query.query = continue_regional_period(
+                    parent, query.query, query_service.knowledge_version
+                )
+            else:
+                query.query = continue_analysis(
+                    parent, query.query, query_service.knowledge_version, query.source
+                )
         except ClarificationError as exc:
             raise HTTPException(exc.status_code, str(exc)) from exc
     clarification_context = None
@@ -123,6 +131,17 @@ async def query_handler(
         )
         async with aclosing(query_stream) as stream:
             async for chunk in stream:
+                auth = pilot_auth(request)
+                if auth is not None:
+                    session = auth.get_session(request)
+                    if session is None or session.access != query_service.access:
+                        error = {
+                            "type": "error",
+                            "code": "authorization_changed",
+                            "message": "企业查询授权已变更，请重新登录。",
+                        }
+                        yield f"data: {json.dumps(error, ensure_ascii=False)}\n\n"
+                        return
                 yield chunk
 
     return ClosingStreamingResponse(
@@ -173,6 +192,23 @@ async def query_history_detail_handler(
     history = await query_history_repository.get_by_id(history_id)
     if history is None:
         raise HTTPException(status_code=404, detail="查询记录不存在")
+    return QueryHistoryItem.model_validate(history, from_attributes=True)
+
+
+@query_router.post(
+    "/api/query/history/{history_id}/export", response_model=QueryHistoryItem
+)
+async def export_query_result(
+    history_id: str,
+    response: Response,
+    repository: Annotated[
+        QueryHistoryRepository, Depends(get_query_history_repository)
+    ],
+):
+    response.headers["Cache-Control"] = "no-store"
+    history = await repository.get_by_id(history_id)
+    if history is None or history.status != "done" or history.result is None:
+        raise HTTPException(status_code=404, detail="没有可导出的查询结果。")
     return QueryHistoryItem.model_validate(history, from_attributes=True)
 
 

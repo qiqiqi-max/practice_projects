@@ -9,6 +9,7 @@ from hmac import compare_digest
 from urllib.parse import urlsplit
 
 import httpx
+import yaml
 from authlib.integrations.base_client.errors import OAuthError
 from authlib.integrations.starlette_client import OAuth
 from authlib.oidc.core import UserInfo
@@ -18,7 +19,13 @@ from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import RedirectResponse, Response
 
 from app.api.admin_access import require_local_admin
-from app.conf.pilot_auth import PilotAuthSettings, trusted_url
+from app.conf.pilot_auth import (
+    AccessPolicy,
+    PilotAuthSettings,
+    parse_access_policy,
+    read_policy_file,
+    trusted_url,
+)
 from app.core.query_access import QueryAccess
 
 SESSION_SECONDS = 8 * 60 * 60
@@ -48,6 +55,7 @@ SIGNING_ALGORITHMS = {
 
 @dataclass(frozen=True)
 class PilotSession:
+    subject: str
     access: QueryAccess
     csrf: str
     expires_at: float
@@ -57,6 +65,7 @@ class PilotAuth:
     def __init__(self, settings: PilotAuthSettings):
         self.settings = settings
         self.sessions: dict[str, PilotSession] = {}
+        self._policy_cache: tuple[bytes, AccessPolicy] | None = None
         oauth = OAuth()
         self.client = oauth.register(
             name="sdqa",
@@ -87,10 +96,47 @@ class PilotAuth:
             raise ValueError("身份提供方没有可用的 ID Token 签名算法")
         metadata["id_token_signing_alg_values_supported"] = allowed
 
+    def current_policy(self) -> AccessPolicy | None:
+        path = self.settings.policy_path
+        if path is None:
+            return self.settings.policy
+        try:
+            raw = read_policy_file(path)
+            if self._policy_cache and self._policy_cache[0] == raw:
+                return self._policy_cache[1]
+            policy = parse_access_policy(raw)
+        except OSError, ValueError, yaml.YAMLError:
+            # Never keep serving the last authorized scope after a bad update.
+            self._policy_cache = None
+            return None
+        self._policy_cache = raw, policy
+        return policy
+
+    def resolve_access(self, subject: str) -> QueryAccess | None:
+        policy = self.current_policy()
+        member = policy.members.get(subject) if policy else None
+        if member is None:
+            return None
+        department = policy.departments[member.department]
+        owner_id = hashlib.sha256(
+            f"{self.settings.issuer}\0{subject}".encode()
+        ).hexdigest()
+        return QueryAccess(
+            owner_id=owner_id,
+            department_id=member.department,
+            department_name=department.name,
+            region_ids=tuple(sorted(department.regions)),
+            display_name=member.name,
+            role=member.role,
+        )
+
     def get_session(self, request: Request) -> PilotSession | None:
         key = request.session.get("sid")
         session = self.sessions.get(key) if isinstance(key, str) else None
-        if session and session.expires_at <= time.monotonic():
+        if session and (
+            session.expires_at <= time.monotonic()
+            or self.resolve_access(session.subject) != session.access
+        ):
             self.end_session(request)
             return None
         return session
@@ -105,21 +151,9 @@ class PilotAuth:
         subject = claims.get("sub")
         if not isinstance(subject, str) or claims.get("iss") != self.settings.issuer:
             raise HTTPException(401, "企业登录身份校验失败。")
-        member = self.settings.policy.members.get(subject)
-        if member is None:
-            raise HTTPException(403, "当前企业账号尚未分配问数权限。")
-        department = self.settings.policy.departments[member.department]
-        owner_id = hashlib.sha256(
-            f"{self.settings.issuer}\0{subject}".encode()
-        ).hexdigest()
-        access = QueryAccess(
-            owner_id=owner_id,
-            department_id=member.department,
-            department_name=department.name,
-            region_ids=tuple(sorted(department.regions)),
-            display_name=member.name,
-            role=member.role,
-        )
+        access = self.resolve_access(subject)
+        if access is None:
+            raise HTTPException(403, "当前企业账号没有有效的查询授权。")
         now = time.monotonic()
         self.sessions = {
             key: session
@@ -131,7 +165,7 @@ class PilotAuth:
         self.end_session(request)
         sid = secrets.token_urlsafe(32)
         self.sessions[sid] = PilotSession(
-            access, secrets.token_urlsafe(32), now + SESSION_SECONDS
+            subject, access, secrets.token_urlsafe(32), now + SESSION_SECONDS
         )
         request.session["sid"] = sid
 

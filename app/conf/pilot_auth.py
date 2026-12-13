@@ -46,7 +46,7 @@ class AccessPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     departments: dict[Identifier, Department] = Field(min_length=1)
-    members: dict[Subject, Member] = Field(min_length=1)
+    members: dict[Subject, Member]
 
     @model_validator(mode="after")
     def known_departments(self):
@@ -95,6 +95,7 @@ class PilotAuthSettings(BaseModel):
     client_secret: SecretStr
     session_secret: SecretStr
     policy: AccessPolicy
+    policy_path: Path | None = None
 
     @model_validator(mode="after")
     def safe_urls_and_secrets(self):
@@ -115,6 +116,21 @@ class PilotAuthSettings(BaseModel):
         return self
 
 
+MAX_POLICY_BYTES = 256 * 1024
+
+
+def read_policy_file(path: Path) -> bytes:
+    with path.open("rb") as file:
+        raw = file.read(MAX_POLICY_BYTES + 1)
+    if len(raw) > MAX_POLICY_BYTES:
+        raise ValueError("Pilot policy exceeds size limit.")
+    return raw
+
+
+def parse_access_policy(raw: bytes) -> AccessPolicy:
+    return AccessPolicy.model_validate(yaml.safe_load(raw.decode("utf-8")))
+
+
 def load_pilot_auth_settings() -> PilotAuthSettings | None:
     mode = os.getenv("SDQA_AUTH_MODE", "local").strip().casefold()
     if mode == "local":
@@ -123,7 +139,7 @@ def load_pilot_auth_settings() -> PilotAuthSettings | None:
         raise RuntimeError("SDQA_AUTH_MODE 应为 local 或 oidc")
     try:
         policy_path: Path = resolve_project_path(os.environ["SDQA_AUTH_POLICY"])
-        policy = yaml.safe_load(policy_path.read_text(encoding="utf-8"))
+        policy = parse_access_policy(read_policy_file(policy_path))
         return PilotAuthSettings(
             public_origin=os.environ["SDQA_AUTH_PUBLIC_ORIGIN"],
             issuer=os.environ["SDQA_AUTH_ISSUER"],
@@ -131,6 +147,7 @@ def load_pilot_auth_settings() -> PilotAuthSettings | None:
             client_secret=os.environ["SDQA_AUTH_CLIENT_SECRET"],
             session_secret=os.environ["SDQA_AUTH_SESSION_SECRET"],
             policy=policy,
+            policy_path=policy_path,
         )
     except KeyError, OSError, ValueError, yaml.YAMLError:
         raise RuntimeError("企业登录配置无效，请核对 SDQA_AUTH_* 和策略文件") from None

@@ -68,6 +68,8 @@ export function MessageBubble(props: ResultActionsProps) {
       {message.result !== undefined && (
         <ResultPanel
           data={message.result}
+          protectedExport={props.enterprise}
+          historyId={message.historyId}
           resultContext={message.resultContext}
           truncated={message.truncated}
           sql={message.sql}

@@ -20,6 +20,7 @@ from app.conf.app_config import app_config
 from app.core.knowledge_version import LEGACY_VERSION
 from app.core.log import logger
 from app.core.maintenance import maintenance
+from app.services.pilot_metric_contract import reconcile_pilot_catalog
 
 
 def _now() -> str:
@@ -47,6 +48,7 @@ class AdminKnowledgeService:
         self._lock = RLock()
         self._tasks: set[asyncio.Task] = set()
         self.on_complete = None
+        self.enforce_pilot_contract = False
 
     def _state(self) -> dict:
         try:
@@ -457,6 +459,8 @@ class AdminKnowledgeService:
                 else VersionedMetaRepository(session, version)
             )
             catalog = await repository.get_query_catalog()
+            if self.enforce_pilot_contract:
+                await reconcile_pilot_catalog(catalog["metrics"])
             actual = {
                 "tables": len(catalog["tables"]),
                 "columns": sum(len(table["columns"]) for table in catalog["tables"]),
