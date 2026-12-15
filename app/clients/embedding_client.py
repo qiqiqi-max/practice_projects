@@ -1,10 +1,13 @@
 """Embedding 客户端协议和本地模型实现。"""
 
 import asyncio
+import math
 import threading
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Protocol
+
+import httpx
 
 
 class EmbeddingClient(Protocol):
@@ -13,6 +16,40 @@ class EmbeddingClient(Protocol):
     async def aembed_documents(self, texts: list[str]) -> list[list[float]]: ...
 
     async def aembed_query(self, text: str) -> list[float]: ...
+
+
+class RemoteEmbeddingClient:
+    """Use the configured inference server directly, without Hub credentials."""
+
+    def __init__(self, url: str, expected_dimension: int):
+        self.url = url
+        self.expected_dimension = expected_dimension
+
+    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        body = {"inputs": [text.replace("\n", " ") for text in texts]}
+        async with httpx.AsyncClient(trust_env=False, timeout=60) as client:
+            response = await client.post(self.url, json=body)
+            if response.status_code in {404, 405}:
+                response = await client.post(self.url + "/embed", json=body)
+            response.raise_for_status()
+            rows = response.json()
+        if (
+            not isinstance(rows, list)
+            or len(rows) != len(texts)
+            or any(
+                not isinstance(row, list)
+                or len(row) != self.expected_dimension
+                or any(type(x) not in (int, float) or not math.isfinite(x) for x in row)
+                for row in rows
+            )
+        ):
+            raise ValueError("Embedding 返回的向量数量或维度不匹配")
+        return rows
+
+    async def aembed_query(self, text: str) -> list[float]:
+        return (await self.aembed_documents([text]))[0]
 
 
 class LocalEmbeddingClient:

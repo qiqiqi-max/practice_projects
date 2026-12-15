@@ -9,6 +9,7 @@
 """
 
 import asyncio
+from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
@@ -16,17 +17,19 @@ import requests
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.runnables import RunnableLambda
 from pydantic import ConfigDict, Field, SecretStr
 from requests.utils import default_user_agent, get_environ_proxies, select_proxy
 
 from app.clients.model_http import (
-    MAX_RETRIES,
     POOL_LIMITS,
     ModelRuntime,
+    current_pool,
     current_runtime,
     post_chat,
 )
-from app.conf.app_config import app_config
+from app.conf.app_config import LLMConfig, app_config
+from app.conf.system_settings import SystemSettings, system_config
 from app.core.query_metrics import QueryMetrics
 
 
@@ -41,7 +44,8 @@ class RequestsChatModel(BaseChatModel):
     api_key: SecretStr
     temperature: float = 0
     timeout: int = 120
-    max_retries: int = Field(default=MAX_RETRIES, ge=0, le=MAX_RETRIES)
+    max_retries: int = Field(default=2, ge=0, le=5)
+    retry_wait: int = Field(default=10, ge=0, le=120)
     # 测试注入用（如 httpx.MockTransport）；为空时按真实网络和代理配置发请求
     async_transport: httpx.AsyncBaseTransport | None = Field(
         default=None, exclude=True, repr=False
@@ -150,6 +154,7 @@ class RequestsChatModel(BaseChatModel):
             self._build_headers(),
             self._build_body(messages),
             self.max_retries,
+            self.retry_wait,
             metrics,
         )
         runtime = current_runtime(self)
@@ -188,14 +193,47 @@ class RequestsChatModel(BaseChatModel):
         return self._build_result(await self._acall_api(messages, metrics), stop)
 
 
-# 统一从配置读取模型三件套，节点只复用 llm，不重复初始化模型连接
-llm = RequestsChatModel(
-    model_name=app_config.llm.model_name,
-    base_url=app_config.llm.base_url,
-    api_key=app_config.llm.api_key,
-    temperature=0,
-)
+def build_model(
+    config: LLMConfig, options: SystemSettings | None = None
+) -> RequestsChatModel:
+    options = options or system_config.current
+    return RequestsChatModel(
+        timeout=options.model_timeout,
+        max_retries=options.model_retries,
+        retry_wait=options.retry_wait,
+        model_name=config.model_name,
+        base_url=config.base_url,
+        api_key=config.api_key,
+    )
+
+
+@asynccontextmanager
+async def query_model(options: SystemSettings | None = None):
+    """Pin one model for all graph nodes, including parallel recall and retries."""
+    pool = current_pool()
+    if pool is None:
+        # Standalone workflows use their own node-level models.
+        yield None
+        return
+    options = options or system_config.current
+    config = app_config.llm
+    model = pool.current.owner
+    if (
+        model.model_name != config.model_name
+        or model.base_url != config.base_url
+        or model.api_key.get_secret_value() != config.api_key
+        or model.timeout != options.model_timeout
+        or model.max_retries != options.model_retries
+        or model.retry_wait != options.retry_wait
+    ):
+        model = build_model(config, options)
+    async with pool.acquire(model) as active:
+        yield active
+
+
+# Direct graph runs outside the FastAPI lifespan also resolve the latest config.
+llm = RunnableLambda(lambda _: build_model(app_config.llm))
+
 
 if __name__ == "__main__":
-    # 本地快速验证 LLM 配置是否能正常调用
     print(llm.invoke("你好").content)

@@ -60,7 +60,7 @@ async def generate_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]
         )
         # SQL 生成节点只需要纯文本 SQL，不能要求模型输出 JSON 或 Markdown 代码块
         output_parser = StrOutputParser()
-        chain = prompt | llm | output_parser
+        chain = prompt | runtime.context.get("llm", llm) | output_parser
 
         result = await chain.ainvoke(
             {

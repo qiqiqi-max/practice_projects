@@ -73,6 +73,22 @@ it("reports a lost connection", async () => {
     await expect(streamQuery("问", { onEvent: vi.fn() })).rejects.toThrow("网络连接异常");
 });
 
+it.each([5, 240])("uses the current query's %i second deadline plus delivery time", async seconds => {
+    vi.useFakeTimers();
+    request.mockImplementation(async (_url, options) => new Response(new ReadableStream({
+        start(controller) {
+            options?.signal?.addEventListener("abort", () => controller.error(options.signal?.reason));
+        },
+    }), { headers: { "X-Query-Timeout-Seconds": String(seconds) } }));
+    const pending = streamQuery("问", { onEvent: vi.fn() });
+    const result = expect(pending).rejects.toMatchObject({ name: "TimeoutError" });
+    await vi.advanceTimersByTimeAsync((seconds + 15) * 1000 - 1);
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await result;
+    expect(vi.getTimerCount()).toBe(0);
+});
+
 it.each([true, false])("distinguishes manual stop from timeout (manual=%s)", async (manual) => {
     vi.useFakeTimers();
     request.mockImplementation(

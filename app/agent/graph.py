@@ -37,13 +37,12 @@ from app.clients.mysql_client_manager import (
     meta_mysql_client_manager,
 )
 from app.clients.qdrant_client_manager import qdrant_client_manager
+from app.conf.system_settings import system_config
 from app.repositories.es.value_es_repository import ValueESRepository
 from app.repositories.mysql.dw.dw_mysql_repository import DWMySQLRepository
 from app.repositories.mysql.meta.meta_mysql_repository import MetaMySQLRepository
 from app.repositories.qdrant.column_qdrant_repository import ColumnQdrantRepository
 from app.repositories.qdrant.metric_qdrant_repository import MetricQdrantRepository
-
-MAX_SQL_CORRECTIONS = 2
 
 
 def route_after_validation(state: DataAgentState) -> str:
@@ -52,7 +51,9 @@ def route_after_validation(state: DataAgentState) -> str:
         return "run_sql"
     if state.get("analysis_spec"):
         return "fail_sql"
-    if state.get("sql_retry_count", 0) < MAX_SQL_CORRECTIONS:
+    if state.get("sql_retry_count", 0) < state.get(
+        "sql_corrections", system_config.current.sql_corrections
+    ):
         return "correct_sql"
     return "fail_sql"
 

@@ -56,7 +56,7 @@ async def correct_sql(state: DataAgentState, runtime: Runtime[DataAgentContext])
         )
         # 修正后的输出仍然是一条纯 SQL 文本，用来覆盖 state["sql"]
         output_parser = StrOutputParser()
-        chain = prompt | llm | output_parser
+        chain = prompt | runtime.context.get("llm", llm) | output_parser
 
         result = await chain.ainvoke(
             {

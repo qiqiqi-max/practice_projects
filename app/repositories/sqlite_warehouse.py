@@ -7,6 +7,7 @@ import time
 from contextlib import closing
 
 from app.conf.app_config import app_config, resolve_project_path
+from app.conf.system_settings import SystemSettings, system_config
 from app.repositories.mysql.dw.dw_mysql_repository import DWMySQLRepository
 
 
@@ -25,7 +26,8 @@ def local_sources():
 class SnapshotWarehouse:
     template_only = True
 
-    def __init__(self, path):
+    def __init__(self, path, *, settings: SystemSettings | None = None):
+        self.settings = settings or system_config.current
         self.path = path
         self.schema = {}
         self.keys = {}
@@ -38,7 +40,7 @@ class SnapshotWarehouse:
         ) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA trusted_schema=OFF")
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + self.settings.sql_timeout
             db.set_progress_handler(lambda: int(time.monotonic() > deadline), 10000)
             return operation(db)
 
@@ -71,7 +73,7 @@ class SnapshotWarehouse:
         )
 
     async def run(self, sql):
-        limit = DWMySQLRepository.MAX_RESULT_ROWS
+        limit = self.settings.max_rows
         rows = await asyncio.to_thread(
             self._read, lambda db: db.execute(self._sql(sql)).fetchmany(limit + 1)
         )

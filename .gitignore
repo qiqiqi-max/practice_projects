@@ -57,6 +57,7 @@ testem.log
 /typings
 /logs/
 .local-data/
+/.sdqa-storage/
 /backend.log
 /backend.err.log
 /frontend/frontend.log

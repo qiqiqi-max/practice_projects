@@ -4,6 +4,7 @@ import json
 import anyio
 
 from app.api.routers.query_router import ClosingStreamingResponse
+from app.conf.system_settings import system_config
 from app.services import query_service as query_service_module
 from app.services.query_service import QueryService
 
@@ -173,7 +174,11 @@ def test_streaming_response_closes_generator_on_disconnect():
 
 def test_query_timeout_reports_readable_message(monkeypatch):
     monkeypatch.setattr(query_service_module, "graph", _SlowGraph())
-    monkeypatch.setattr(query_service_module, "QUERY_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(
+        system_config,
+        "current",
+        system_config.current.model_copy(update={"query_timeout": 0.05}),
+    )
     history_repository = _FakeHistoryRepository()
     session_factory = _FakeSessionFactory()
     service = _build_service(history_repository, session_factory)
@@ -275,7 +280,11 @@ def test_demo_timeout_is_persisted(monkeypatch):
         yield "unexpected"
 
     monkeypatch.setattr(query_service_module, "run_demo_query", stalled)
-    monkeypatch.setattr(query_service_module, "QUERY_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(
+        system_config,
+        "current",
+        system_config.current.model_copy(update={"query_timeout": 0.02}),
+    )
     history = _FakeHistoryRepository()
     service = _build_service(history, _FakeSessionFactory())
     service.demo_mode = True
@@ -289,3 +298,85 @@ def test_demo_timeout_is_persisted(monkeypatch):
     events = asyncio.run(run())
     assert events[0]["code"] == "query_timeout"
     assert history.errors == [events[0]["message"]]
+
+
+def test_hot_reload_pins_model_across_stream_and_retires_clients(tmp_path, monkeypatch):
+    from copy import deepcopy
+
+    import httpx
+
+    from app.agent.llm import RequestsChatModel, build_model
+    from app.api.schemas.admin_settings_schema import SettingsUpdate
+    from app.clients.model_http import current_runtime, model_lifespan
+    from app.conf.app_config import LLMConfig, app_config
+    from app.services.admin_settings import AdminSettingsService
+
+    monkeypatch.setattr(
+        app_config, "llm", LLMConfig("old", "old-key", "https://old.example/v1")
+    )
+    settings = AdminSettingsService(tmp_path / "settings.json", app_config)
+    calls = []
+
+    def handle(request):
+        calls.append(
+            (
+                str(request.url),
+                json.loads(request.content)["model"],
+                request.headers["Authorization"],
+            )
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    def make_client(self):
+        return httpx.AsyncClient(transport=httpx.MockTransport(handle))
+
+    monkeypatch.setattr(RequestsChatModel, "create_client", make_client)
+
+    class Graph:
+        async def astream(self, *, context, **kwargs):
+            await context["llm"].ainvoke("first")
+            yield {"type": "progress", "step": "first", "status": "success"}
+            await context["llm"].ainvoke("second")
+            yield {"type": "result", "data": []}
+
+    monkeypatch.setattr(query_service_module, "graph", Graph())
+
+    async def save(**changes):
+        initial = settings.read()
+        body = deepcopy(initial["saved"])
+        for values in body.values():
+            for key in list(values):
+                if key.endswith("_set"):
+                    del values[key]
+        body["llm"].update(changes)
+        result = await settings.save(
+            SettingsUpdate(revision=initial["revision"], **body)
+        )
+        assert result["effective"] == result["saved"]
+        assert not result["restart_required"]
+        assert "Bearer" not in str(result) and "new-key" not in str(result)
+
+    async def run():
+        initial = build_model(app_config.llm)
+        client = initial.create_client()
+        service = _build_service(_FakeHistoryRepository(), _FakeSessionFactory())
+        async with model_lifespan(initial, client):
+            stream = service.query("old query")
+            await anext(stream)
+            await save(
+                base_url="https://new.example/v1",
+                model_name="new",
+                api_key="new-key",
+            )
+            assert len([item async for item in service.query("new query")]) == 2
+            assert not client.is_closed
+            assert len([item async for item in stream]) == 1
+            assert client.is_closed and current_runtime(initial) is None
+            await save(api_key="rotated-key")
+            assert len([item async for item in service.query("key rotation")]) == 2
+
+    asyncio.run(run())
+    old = ("https://old.example/v1/chat/completions", "old", "Bearer old-key")
+    new = ("https://new.example/v1/chat/completions", "new", "Bearer new-key")
+    rotated = (*new[:2], "Bearer rotated-key")
+    assert calls == [old, new, new, old, rotated, rotated]

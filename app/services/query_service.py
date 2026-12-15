@@ -16,9 +16,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.context import DataAgentContext
 from app.agent.graph import graph
+from app.agent.llm import RequestsChatModel, query_model
 from app.agent.state import DataAgentState
 from app.clients.embedding_client import EmbeddingClient
 from app.clients.model_http import MODEL_MESSAGES
+from app.conf.system_settings import SystemSettings, system_config
 from app.core.log import logger
 from app.core.operations import operations
 from app.core.query_access import QueryAccess
@@ -34,8 +36,6 @@ from app.services.query_clarification import continue_clarification, historical_
 from app.services.regional_query import regional_events
 from app.services.result_summary import summarize_result
 
-# 整条问数链路的服务端超时
-QUERY_TIMEOUT_SECONDS = 120
 # 客户端断开后写回中断状态的最长等待时间
 INTERRUPT_WRITE_TIMEOUT_SECONDS = 5
 
@@ -56,6 +56,7 @@ class QueryService:
         demo_mode: bool = False,
         access: QueryAccess | None = None,
         knowledge_version: str | None = None,
+        settings: SystemSettings | None = None,
     ):
         # MySQL 仓储分别负责元数据补全和真实数仓环境信息读取
         self.meta_mysql_repository = meta_mysql_repository
@@ -73,6 +74,7 @@ class QueryService:
         self.access = access
         self.knowledge_version = knowledge_version
         self.source = "default"
+        self.settings = settings or system_config.current
 
     async def prepare_clarification(self, parent_history_id: str, answer: str) -> dict:
         history = await self.query_history_repository.get_by_id(parent_history_id)
@@ -89,10 +91,13 @@ class QueryService:
             else query
         )
         try:
-            await self.query_history_repository.create(history_id, recorded_query)
-            async with aclosing(
-                self._run(query, history_id, metrics, clarification_context)
-            ) as chunks:
+            async with (
+                query_model(self.settings) as model,
+                aclosing(
+                    self._run(query, history_id, metrics, clarification_context, model)
+                ) as chunks,
+            ):
+                await self.query_history_repository.create(history_id, recorded_query)
                 try:
                     async for chunk in chunks:
                         yield chunk
@@ -134,12 +139,17 @@ class QueryService:
         history_id: str,
         metrics: QueryMetrics,
         clarification_context: dict | None = None,
+        model: RequestsChatModel | None = None,
     ):
         """按运行模式执行问数链路，并逐段产出 SSE 消息"""
 
         # State 只放会被图节点读写和合并的业务数据，外部工具对象不塞进 State
         input_context = clarification_context or {"original_query": query, "turns": []}
-        state = DataAgentState(query=query, clarification_context=input_context)
+        state = DataAgentState(
+            query=query,
+            clarification_context=input_context,
+            sql_corrections=self.settings.sql_corrections,
+        )
         # Context 保存本次图执行需要复用的外部依赖，节点通过 runtime.context 读取
         context = DataAgentContext(
             column_qdrant_repository=self.column_qdrant_repository,
@@ -150,6 +160,8 @@ class QueryService:
             dw_mysql_repository=self.dw_mysql_repository,
             query_metrics=metrics,
         )
+        if model is not None:
+            context["llm"] = model
         if (
             self.access is None
             and self.source == "default"
@@ -171,7 +183,7 @@ class QueryService:
                     knowledge_version=self.knowledge_version,
                 )
                 async with (
-                    asyncio.timeout(QUERY_TIMEOUT_SECONDS),
+                    asyncio.timeout(self.settings.query_timeout),
                     aclosing(demo_events),
                 ):
                     async for chunk in demo_events:
@@ -195,10 +207,13 @@ class QueryService:
                     input=state,
                     context=context,
                     stream_mode="custom",
-                    config={"callbacks": [metrics]},
+                    config={
+                        "callbacks": [metrics],
+                        "recursion_limit": 25 + 2 * self.settings.sql_corrections,
+                    },
                 )
             async with (
-                asyncio.timeout(QUERY_TIMEOUT_SECONDS),
+                asyncio.timeout(self.settings.query_timeout),
                 aclosing(events) as stream,
             ):
                 async for chunk in stream:
@@ -270,9 +285,7 @@ class QueryService:
             if isinstance(e, TimeoutError):
                 code = "query_timeout"
                 metrics.outcome = "timeout"
-                message = (
-                    f"查询超时（超过 {QUERY_TIMEOUT_SECONDS} 秒），请缩小查询范围后重试"
-                )
+                message = f"查询超时（超过 {self.settings.query_timeout} 秒），请缩小查询范围后重试"
             else:
                 metrics.outcome = "error"
                 if self.access is not None:

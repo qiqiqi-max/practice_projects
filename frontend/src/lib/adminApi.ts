@@ -1,5 +1,6 @@
 import type { QueryHistoryItem } from "../types/agent";
-import type { AuditEntry, Build, ConnectionResult, DatabaseInput, Metadata, MetadataInput, ModelInput, Overview, QueryPage, ReleaseStatus, SchemaTable, SettingsInput, SettingsResponse } from "../types/admin";
+import type { RuntimeSettings, RuntimeResponse } from "../types/admin";
+import type { SystemResponse, AuditEntry, Build, ConnectionResult, DatabaseInput, Metadata, MetadataInput, ModelInput, Overview, QueryPage, ReleaseStatus, SchemaTable, SettingsInput, SettingsResponse } from "../types/admin";
 import { requestWithSession } from "./authApi";
 
 const BASE = `${import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") ?? ""}/api/admin`;
@@ -30,9 +31,14 @@ async function request<T>(path: string, options: { method?: string; body?: unkno
 }
 
 export const adminApi = {
+  runtime: (signal?: AbortSignal) => request<RuntimeResponse>("/runtime-settings", { signal }),
+  runtimeProgress: (signal?: AbortSignal) => request<{stage: string}>("/runtime-settings/progress", { signal }),
+  saveRuntime: (body: RuntimeSettings) => request<RuntimeResponse>("/runtime-settings", { method: "PUT", body, timeout: 3_690_000 }),
   overview: (signal?: AbortSignal) => request<Overview>("/overview", { signal, timeout: 35_000 }),
+  system: (signal?: AbortSignal) => request<SystemResponse>("/system-settings", { signal }),
+  saveSystem: (body: SystemResponse) => request<SystemResponse>("/system-settings", { method: "PUT", body, timeout: 65_000 }),
   settings: (signal?: AbortSignal) => request<SettingsResponse>("/settings", { signal }),
-  saveSettings: (body: SettingsInput) => request<SettingsResponse>("/settings", { method: "PUT", body }),
+  saveSettings: (body: SettingsInput) => request<SettingsResponse>("/settings", { method: "PUT", body, timeout: 65_000 }),
   testDatabase: (kind: "meta" | "dw", body: DatabaseInput) => request<ConnectionResult>(`/test-database/${kind}`, { method: "POST", body, timeout: 35_000 }),
   testModel: (body: ModelInput) => request<ConnectionResult>("/test-model", { method: "POST", body, timeout: 45_000 }),
   schema: (signal?: AbortSignal) => request<{ tables: SchemaTable[] }>("/schema", { signal }),

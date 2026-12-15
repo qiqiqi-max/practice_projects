@@ -28,7 +28,16 @@ export function SettingsPage({ mode, onDirty }: { mode: "database" | "model"; on
   async function save() {
     if (!draft || !form.current?.reportValidity()) return;
     setBusy("save"); setFeedback(undefined);
-    try { resource.setData(await adminApi.saveSettings(draft)); setFeedback({ kind: "success", message: "配置已保存。需要重启的变更将在后端重启后生效。" }); }
+    try {
+      const result = await adminApi.saveSettings(draft);
+      resource.setData(result);
+      setFeedback({
+        kind: "success",
+        message: mode === "model"
+          ? "模型配置已生效。新查询将使用最新配置，进行中的查询不受影响。"
+          : "数据源配置已生效。新查询将使用新连接，进行中的查询不受影响。",
+      });
+    }
     catch (error) { setFeedback({ kind: "error", message: errorMessage(error) }); }
     finally { setBusy(""); }
   }
@@ -57,7 +66,6 @@ export function SettingsPage({ mode, onDirty }: { mode: "database" | "model"; on
   const connectionResult = (key: string) => tests[key] && <Notice kind={tests[key].ok ? "success" : "error"}>{tests[key].message}{tests[key].latency_ms > 0 && <span> · {Math.round(tests[key].latency_ms)} ms</span>}</Notice>;
   return <div className="adm-stack">
     <div className="adm-toolbar"><span className="adm-muted">已保存配置 · {shortRevision(settings.revision)}</span><button className="adm-btn" disabled={!!busy || resource.loading} onClick={() => { if (!dirty || window.confirm("重新读取服务器配置会放弃尚未保存的更改，确定继续吗？")) { setFeedback(undefined); resource.refresh(); } }}><RefreshCw size={16} />重新读取配置</button></div>
-    {settings.restart_required && <Notice kind="warning">已有保存的配置尚未生效。请重启后端服务；下方「运行中配置」显示当前实际使用的值。</Notice>}
     {feedback && <Notice kind={feedback.kind}>{feedback.message}</Notice>}
     <form ref={form} onSubmit={event => { event.preventDefault(); void save(); }} className="adm-stack">
       <fieldset disabled={!!busy || resource.loading} className="adm-fieldset adm-stack">
@@ -66,7 +74,7 @@ export function SettingsPage({ mode, onDirty }: { mode: "database" | "model"; on
         const key = kind === "db_meta" ? "meta" : "dw";
         const db = draft[kind];
         const effective = settings.effective[kind];
-        return <Section key={kind} title={title} description={kind === "db_meta" ? "存储智能体使用的元数据与配置。" : "查询执行与表结构读取使用的数据源。"} action={<Badge value="info">MySQL · {key}</Badge>}>
+        return <Section key={kind} title={title} description={kind === "db_meta" ? "保存前会校验连接、元数据表结构及已发布的知识库版本。" : "保存时会验证连接，验证通过后立即用于新查询。"} action={<Badge value="info">MySQL · {key}</Badge>}>
           <div className="adm-section-body adm-stack">
             <div className="adm-form-grid">
               <Field label={`${title}主机`}><input required value={db.host} onChange={event => changeDb(kind, "host", event.target.value)} placeholder="127.0.0.1" /></Field>
@@ -80,7 +88,7 @@ export function SettingsPage({ mode, onDirty }: { mode: "database" | "model"; on
             <details className="adm-details"><summary>运行中配置{JSON.stringify(settings.saved[kind]) !== JSON.stringify(effective) ? " · 与已保存配置不同" : " · 可见字段与已保存配置一致"}</summary><dl className="adm-definition"><dt>地址</dt><dd>{effective.host}:{effective.port}</dd><dt>数据库</dt><dd>{effective.database}</dd><dt>用户</dt><dd>{effective.user}</dd><dt>密码</dt><dd>{effective.password_set ? "已配置（内容不回显）" : "未配置"}</dd></dl></details>
           </div>
         </Section>;
-      }) : <Section title="语言模型" description="为问数智能体配置兼容 OpenAI 的模型服务。" action={<Badge value={settings.saved.llm.api_key_set ? "ready" : "unconfigured"} />}>
+      }) : <Section title="语言模型" description="模型配置保存后立即用于新查询，无需重启后端。" action={settings.effective.llm.api_key_set && settings.effective.llm.base_url ? <Badge value="ready">已配置</Badge> : <Badge value="unconfigured" />}>
         <div className="adm-section-body adm-stack"><div className="adm-form-grid">
           <Field label="模型名称" hint="填写模型服务支持的完整模型标识。"><input required value={draft.llm.model_name} onChange={event => changeModel("model_name", event.target.value)} placeholder="模型标识" /></Field>
           <Field label="接口地址" hint="使用模型服务提供的兼容 API 地址。"><input type="url" required value={draft.llm.base_url} onChange={event => changeModel("base_url", event.target.value)} placeholder="https://api.example.com/v1" /></Field>
@@ -89,10 +97,10 @@ export function SettingsPage({ mode, onDirty }: { mode: "database" | "model"; on
         {connectionResult("model")}
         <details className="adm-details"><summary>运行中配置{JSON.stringify(settings.saved.llm) !== JSON.stringify(settings.effective.llm) ? " · 与已保存配置不同" : " · 可见字段与已保存配置一致"}</summary><dl className="adm-definition"><dt>模型</dt><dd>{settings.effective.llm.model_name}</dd><dt>接口地址</dt><dd>{settings.effective.llm.base_url}</dd><dt>API Key</dt><dd>{settings.effective.llm.api_key_set ? "已配置（内容不回显）" : "未配置"}</dd></dl></details></div>
       </Section>}
-      <div className="adm-savebar"><span className={dirty ? "adm-unsaved" : "adm-muted"}>{dirty ? "有尚未保存的更改" : "配置已与服务器同步"}</span><div className="adm-inline"><button type="button" className="adm-btn" disabled={!dirty} onClick={() => { if (window.confirm("放弃尚未保存的配置更改？")) { setDraft(toInput(settings)); setFeedback(undefined); setTests({}); } }}>放弃更改</button><button type="submit" className="adm-btn adm-btn-primary" disabled={!dirty}><Save size={16} />{busy === "save" ? "保存中…" : "保存配置"}</button></div></div>
+      <div className="adm-savebar"><span className={dirty ? "adm-unsaved" : "adm-muted"}>{dirty ? "有尚未保存的更改" : "配置已与服务器同步"}</span><div className="adm-inline"><button type="button" className="adm-btn" disabled={!dirty} onClick={() => { if (window.confirm("放弃尚未保存的配置更改？")) { setDraft(toInput(settings)); setFeedback(undefined); setTests({}); } }}>放弃更改</button><button type="submit" className="adm-btn adm-btn-primary" disabled={!dirty}><Save size={16} />{busy === "save" ? (mode === "database" ? "正在验证并保存…" : "保存中…") : "保存配置"}</button></div></div>
       </fieldset>
     </form>
-    {mode === "database" && <SchemaInspector />}
+    {mode === "database" && <SchemaInspector key={settings.revision} />}
   </div>;
 }
 
@@ -102,7 +110,7 @@ function SchemaInspector() {
   const [selected, setSelected] = useState("");
   const tables = resource.data?.tables.filter(table => table.name.toLowerCase().includes(filter.toLowerCase())) ?? [];
   const current = resource.data?.tables.find(table => table.name === selected);
-  return <Section title="数仓表结构" description="读取当前运行中的业务数仓；保存连接后需重启才能切换。" action={<button className="adm-btn" disabled={resource.loading} onClick={resource.refresh}><RefreshCw size={16} />刷新结构</button>}>
+  return <Section title="数仓表结构" description="显示当前业务数仓的表结构，保存数据源后自动刷新。" action={<button className="adm-btn" disabled={resource.loading} onClick={resource.refresh}><RefreshCw size={16} />刷新结构</button>}>
     {resource.loading ? <Loading label="正在读取真实表结构…" /> : resource.error ? <div className="adm-section-body"><LoadError message={resource.error} retry={resource.refresh} /></div> : <div className="adm-schema-layout"><div className="adm-schema-list"><Field label="搜索数据表"><div className="adm-input-with-icon"><Search size={16} /><input value={filter} onChange={event => setFilter(event.target.value)} placeholder="输入表名" /></div></Field><div className="adm-table-picker">{tables.map(table => <button key={table.name} className={selected === table.name ? "is-active" : ""} onClick={() => setSelected(table.name)}><Database size={16} /><span>{table.name}</span><span className="adm-muted">{table.columns.length}</span></button>)}{tables.length === 0 && <Empty>没有匹配的数据表。</Empty>}</div></div><div className="adm-schema-detail">{current ? <><div className="adm-section-head"><h3>{current.name}</h3><span className="adm-muted">{current.columns.length} 个字段</span></div><div className="adm-table-scroll"><table className="adm-table"><thead><tr><th>字段</th><th>类型</th><th>可空</th><th>说明</th></tr></thead><tbody>{current.columns.map(column => <tr key={column.name}><td><span className="adm-code">{column.name}</span>{column.primary_key && <Badge value="info">主键</Badge>}</td><td>{column.type}</td><td>{column.nullable ? "是" : "否"}</td><td>{column.comment || "—"}</td></tr>)}</tbody></table></div></> : <Empty><Database size={28} /><p>选择数据表，查看字段与约束。</p></Empty>}</div></div>}
   </Section>;
 }

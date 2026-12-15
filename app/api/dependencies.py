@@ -17,8 +17,8 @@ from app.clients.embedding_client import EmbeddingClient
 from app.clients.embedding_client_manager import embedding_client_manager
 from app.clients.es_client_manager import es_client_manager
 from app.clients.mysql_client_manager import (
-    dw_mysql_client_manager,
-    meta_mysql_client_manager,
+    DatabaseSnapshot,
+    pin_databases,
 )
 from app.clients.qdrant_client_manager import qdrant_client_manager
 from app.conf.app_config import app_config
@@ -37,11 +37,19 @@ from app.services.admin_runtime import knowledge_service
 from app.services.query_service import QueryService
 
 
-async def get_meta_session():
+async def get_databases():
+    async with pin_databases() as databases:
+        yield databases
+
+
+Databases = Annotated[DatabaseSnapshot, Depends(get_databases)]
+
+
+async def get_meta_session(databases: Databases):
     """创建一次请求内使用的元数据库 Session"""
 
     # yield 之后的清理逻辑由 async with 负责，FastAPI 会在请求结束后继续执行退出流程
-    async with meta_mysql_client_manager.session_factory() as meta_session:
+    async with databases.meta.session_factory() as meta_session:
         yield meta_session
 
 
@@ -83,19 +91,22 @@ async def get_embedding_client() -> EmbeddingClient:
     return embedding_client_manager.client
 
 
-async def get_dw_session():
+async def get_dw_session(databases: Databases):
     """创建一次请求内使用的数仓 Session"""
 
-    async with dw_mysql_client_manager.session_factory() as dw_session:
+    async with databases.dw.session_factory() as dw_session:
         yield dw_session
 
 
 async def get_dw_mysql_repository(
+    databases: Databases,
     session: Annotated[AsyncSession, Depends(get_dw_session)],
 ) -> DWMySQLRepository:
     """基于请求级 Session 创建数仓仓储"""
 
-    return DWMySQLRepository(session)
+    return DWMySQLRepository(
+        session, database=databases.dw.config.database, settings=databases.settings
+    )
 
 
 async def get_column_qdrant_repository(
@@ -123,6 +134,7 @@ async def get_value_es_repository(
 
 
 async def get_query_service(
+    databases: Databases,
     meta_mysql_repository: Annotated[
         MetaMySQLRepository, Depends(get_meta_mysql_repository)
     ],
@@ -155,8 +167,9 @@ async def get_query_service(
         metric_qdrant_repository=metric_qdrant_repository,
         value_es_repository=value_es_repository,
         query_history_repository=query_history_repository,
-        meta_session_factory=meta_mysql_client_manager.session_factory,
+        meta_session_factory=databases.meta.session_factory,
         demo_mode=use_demo_mode,
         access=access,
         knowledge_version=version,
+        settings=databases.settings,
     )

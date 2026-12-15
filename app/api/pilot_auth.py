@@ -1,5 +1,6 @@
 """The pilot's OIDC flow and shared request authorization."""
 
+import asyncio
 import hashlib
 import math
 import secrets
@@ -16,7 +17,7 @@ from authlib.oidc.core import UserInfo
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from joserfc.errors import JoseError
 from starlette.middleware.sessions import SessionMiddleware
-from starlette.responses import RedirectResponse, Response
+from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from app.api.admin_access import require_local_admin
 from app.conf.pilot_auth import (
@@ -76,6 +77,7 @@ class PilotAuth:
                 "scope": "openid",
                 "code_challenge_method": "S256",
                 "timeout": 10.0,
+                "trust_env": False,
             },
         )
 
@@ -183,21 +185,84 @@ class PilotAuth:
         return session.access
 
 
+class RuntimeGate:
+    """Track complete ASGI requests, including streaming and dependency cleanup."""
+
+    def __init__(self):
+        self.active = 0
+        self.stage = ""
+        self.drained = asyncio.Event()
+
+    async def drain(self):
+        if self.stage:
+            raise HTTPException(409, "正在切换运行配置，请稍后重试。")
+        self.stage = "等待当前请求结束"
+        self.drained.clear()
+        # The administrator's PUT is itself the last active request.
+        if self.active > 1:
+            try:
+                await self.drained.wait()
+            except BaseException:
+                self.stage = ""
+                raise
+
+
+class RuntimeMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        state = scope["app"].state
+        gate = state.runtime_gate
+        tracked = not (
+            scope["method"] == "GET"
+            and scope["path"]
+            in {
+                "/healthz",
+                "/api/auth/session",
+                "/api/admin/runtime-settings/progress",
+            }
+        )
+        if tracked and gate.stage:
+            return await JSONResponse(
+                {"detail": "系统正在切换配置，请稍后重试。"},
+                status_code=503,
+                headers={"Retry-After": "3", "Cache-Control": "no-store"},
+            )(scope, receive, send)
+        if tracked:
+            gate.active += 1
+        try:
+            auth = state.pilot_auth
+            handler = self.app
+            if auth:
+                settings = auth.settings
+                secure = urlsplit(settings.public_origin).scheme == "https"
+                handler = SessionMiddleware(
+                    handler,
+                    secret_key=settings.session_secret.get_secret_value(),
+                    session_cookie="__Host-sdqa_session"
+                    if secure
+                    else "sdqa_local_session",
+                    max_age=SESSION_SECONDS,
+                    same_site="lax",
+                    https_only=secure,
+                )
+            await handler(scope, receive, send)
+        finally:
+            if tracked:
+                gate.active -= 1
+                if gate.active <= 1:
+                    gate.drained.set()
+
+
 def configure_pilot_auth(app: FastAPI, settings: PilotAuthSettings | None) -> None:
     app.include_router(auth_router)
     app.state.pilot_auth_configured = True
-    if settings is None:
-        return
-    app.state.pilot_auth = PilotAuth(settings)
-    secure = urlsplit(settings.public_origin).scheme == "https"
-    app.add_middleware(
-        SessionMiddleware,
-        secret_key=settings.session_secret.get_secret_value(),
-        session_cookie="__Host-sdqa_session" if secure else "sdqa_local_session",
-        max_age=SESSION_SECONDS,
-        same_site="lax",
-        https_only=secure,
-    )
+    app.state.pilot_auth = PilotAuth(settings) if settings else None
+    app.state.runtime_gate = RuntimeGate()
+    app.add_middleware(RuntimeMiddleware)
 
 
 def pilot_auth(request: Request) -> PilotAuth | None:

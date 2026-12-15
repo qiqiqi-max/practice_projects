@@ -30,6 +30,8 @@ class ModelSettingsInput(BaseModel):
         parsed = urlsplit(value)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             raise ValueError("模型地址必须是 HTTP 或 HTTPS 地址")
+        if parsed.port == 0 or any(char.isspace() for char in value):
+            raise ValueError("模型地址包含无效端口或空白字符")
         if parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError("模型地址不能包含账号、密码、查询参数或片段")
         return value.rstrip("/")

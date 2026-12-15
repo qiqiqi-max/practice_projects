@@ -48,6 +48,62 @@ export type Operations = {
   tokens:{input_tokens:number;output_tokens:number};cost_cny:number|null;examples:number;validated:number;
   first_pass:number; recovered:number; corrected:number;
 };
-export type Overview = { operations?: Operations; mode: "local"; demo_mode: boolean; maintenance: { building: boolean; blocked: boolean; active_queries: number }; counts: { tables: number; columns: number; metrics: number; queries: number }; query_status: Record<string, number>; services: { name: string; status: "ready" | "error" | "unconfigured"; message: string }[]; knowledge: Pick<Metadata, "revision" | "built_revision" | "active_version" | "dirty">; restart_required: boolean };
+export type Overview = { operations?: Operations; mode: "local" | "external"; demo_mode: boolean; maintenance: { building: boolean; blocked: boolean; active_queries: number }; counts: { tables: number; columns: number; metrics: number; queries: number }; query_status: Record<string, number>; services: { name: string; status: "ready" | "error" | "unconfigured"; message: string }[]; knowledge: Pick<Metadata, "revision" | "built_revision" | "active_version" | "dirty">; restart_required: boolean };
 export type QueryPage = { items: QueryHistorySummary[]; total: number; page: number; page_size: number };
 export type AuditEntry = { id: string; at: string; action: string; status: string; message: string };
+
+export type SystemSettings = {
+  query_timeout: number;
+  sql_timeout: number;
+  max_rows: number;
+  sql_corrections: number;
+  model_concurrency: number;
+  model_timeout: number;
+  model_retries: number;
+  retry_wait: number;
+  input_price: number | null;
+  output_price: number | null;
+  pools: { meta_size: number; dw_size: number; max_overflow: number; wait_seconds: number };
+  logs: {
+    console_enabled: boolean;
+    console_level: string;
+    file_enabled: boolean;
+    file_level: string;
+    directory: string;
+    rotation: string;
+    retention: string;
+  };
+};
+export type SystemResponse = { revision: string; settings: SystemSettings };
+
+export type RuntimeMode = "demo" | "local" | "external";
+export type RuntimeSettings = {
+  revision: string;
+  mode: RuntimeMode;
+  local_data_dir: string;
+  retrieval: {
+    model_path: string;
+    dimension: number;
+    embedding_host: string;
+    embedding_port: number;
+    qdrant_host: string;
+    qdrant_port: number;
+    es_host: string;
+    es_port: number;
+  };
+  auth: {
+    enabled: boolean;
+    issuer: string;
+    public_origin: string;
+    client_id: string;
+    policy_path: string;
+    client_secret?: string;
+    session_secret?: string;
+  };
+};
+export type RuntimeResponse = Omit<RuntimeSettings, "auth"> & {
+  storage_root: string;
+  local_mode: boolean;
+  auth_changed?: boolean;
+  auth: RuntimeSettings["auth"] & { client_secret_set: boolean; session_secret_set: boolean };
+};

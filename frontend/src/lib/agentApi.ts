@@ -21,11 +21,8 @@ export async function streamQuery(query: string, options: QueryOptions) {
     const signal = options.signal
         ? AbortSignal.any([options.signal, timeoutController.signal])
         : timeoutController.signal;
-    // Give the server's 120s deadline time to deliver its terminal event.
-    const timeoutId = setTimeout(
-        () => timeoutController.abort(new DOMException("查询等待超时，请稍后重试。", "TimeoutError")),
-        options.timeoutMs ?? 135_000,
-    );
+    const expire = () => timeoutController.abort(new DOMException("查询等待超时，请稍后重试。", "TimeoutError"));
+    let timeoutId = setTimeout(expire, options.timeoutMs ?? 135_000);
 
     try {
         const response = await requestWithSession(`${API_BASE_URL}/api/query`, {
@@ -46,6 +43,11 @@ export async function streamQuery(query: string, options: QueryOptions) {
             );
         }
         if (!response.body) throw new Error("浏览器未返回可读取的流式响应。");
+        const seconds = Number(response.headers.get("X-Query-Timeout-Seconds"));
+        if (options.timeoutMs == null && Number.isInteger(seconds) && seconds > 0 && seconds <= 1800) {
+            clearTimeout(timeoutId);
+            timeoutId = setTimeout(expire, (seconds + 15) * 1000);
+        }
         await readEvents(response.body, options.onEvent);
     } catch (error) {
         signal.throwIfAborted();

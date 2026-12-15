@@ -22,7 +22,10 @@ class MetricQdrantRepository:
 
     def __init__(self, client: AsyncQdrantClient, version: str = LEGACY_VERSION):
         self.client = client
-        self.collection_name = versioned_name(self.collection_name, version)
+        name = versioned_name(self.collection_name, version)
+        self.collection_name = versioned_name(
+            name, app_config.qdrant.namespace or LEGACY_VERSION
+        )
 
     async def count(self) -> int:
         return (await self.client.count(self.collection_name, exact=True)).count

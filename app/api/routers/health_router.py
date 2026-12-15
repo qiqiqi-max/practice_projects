@@ -7,18 +7,15 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api.pilot_auth import pilot_auth
-from app.clients.mysql_client_manager import (
-    dw_mysql_client_manager,
-    meta_mysql_client_manager,
-)
+from app.clients.mysql_client_manager import pin_databases
 from app.core.maintenance import maintenance
 
 health_router = APIRouter(include_in_schema=False)
 
 
 async def check_stores() -> None:
-    async with asyncio.timeout(2):
-        for manager in (meta_mysql_client_manager, dw_mysql_client_manager):
+    async with asyncio.timeout(2), pin_databases() as databases:
+        for manager in (databases.meta, databases.dw):
             async with manager.session_factory() as session:
                 await session.execute(text("SELECT 1"))
 

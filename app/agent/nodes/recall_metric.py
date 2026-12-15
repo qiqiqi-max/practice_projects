@@ -49,7 +49,7 @@ async def recall_metric(state: DataAgentState, runtime: Runtime[DataAgentContext
             # 指标扩展 prompt 要求只输出 JSON 数组，解析后 result 就是 list[str]
             output_parser = JsonOutputParser()
             # LCEL 管道：填充提示词 -> 调用模型 -> 解析 JSON
-            chain = prompt | llm | output_parser
+            chain = prompt | runtime.context.get("llm", llm) | output_parser
 
             with measure_phase(metrics, "recall.metric.expand"):
                 result = await chain.ainvoke({"query": query})

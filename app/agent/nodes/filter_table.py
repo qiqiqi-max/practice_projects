@@ -36,7 +36,7 @@ async def filter_table(state: DataAgentState, runtime: Runtime[DataAgentContext]
         # filter_table_info prompt 要求模型只输出 JSON 对象：表名 -> 字段名列表
         output_parser = JsonOutputParser()
         # LCEL 管道：填充提示词 -> 调用模型 -> 解析 JSON
-        chain = prompt | llm | output_parser
+        chain = prompt | runtime.context.get("llm", llm) | output_parser
 
         result = await chain.ainvoke(
             {

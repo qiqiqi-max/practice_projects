@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 from omegaconf import OmegaConf
 
 from app.conf.admin_overrides import load_admin_overrides
+from app.conf.runtime_settings import RuntimeRecord
 
 
 @dataclass
@@ -61,6 +62,7 @@ class QdrantConfig:
     host: str
     port: int
     embedding_size: int
+    namespace: str = ""
 
 
 @dataclass
@@ -80,6 +82,7 @@ class ESConfig:
     host: str
     port: int
     index_name: str
+    namespace: str = ""
 
 
 @dataclass
@@ -128,6 +131,13 @@ def load_app_config(path: Path) -> AppConfig:
     schema = OmegaConf.structured(AppConfig)
     # Only the trusted YAML supports interpolation; UI input is always literal text.
     result: AppConfig = OmegaConf.to_object(OmegaConf.merge(schema, context))
+    result.runtime_path = (
+        resolve_project_path(result.local_data_dir).resolve() / "admin" / "runtime.json"
+    )
+    if saved := RuntimeRecord.load(result.runtime_path):
+        saved.apply(result)
+        if not (resolve_project_path(result.local_data_dir) / "admin").is_dir():
+            raise RuntimeError("运行配置指定的数据目录不可用")
     overrides = load_admin_overrides(resolve_project_path(result.local_data_dir))
     for section, values in overrides.items():
         for name, value in values.items():

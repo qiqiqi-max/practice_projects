@@ -182,8 +182,11 @@ def test_snapshot_comparison_graph(tmp_path, warehouse):
 
 
 def test_operations_rolling_cost(monkeypatch):
+    from app.conf.system_settings import SystemSettings, system_config
+
     monkeypatch.setenv("SDQA_INPUT_CNY_PER_MILLION", "2")
     monkeypatch.setenv("SDQA_OUTPUT_CNY_PER_MILLION", "4")
+    monkeypatch.setattr(system_config, "current", SystemSettings())
     ops = Operations(capacity=2)
     for elapsed in [999, 1, 100]:
         metrics = QueryMetrics()
@@ -198,6 +201,7 @@ def test_operations_rolling_cost(monkeypatch):
     assert result["p50"] == 1 and result["p95"] == 100
     assert result["cost_cny"] == 0.0008
     monkeypatch.delenv("SDQA_INPUT_CNY_PER_MILLION")
+    monkeypatch.setattr(system_config, "current", SystemSettings())
     assert ops.snapshot()["cost_cny"] is None
 
 

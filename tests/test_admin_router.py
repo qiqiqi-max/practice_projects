@@ -12,6 +12,7 @@ from sqlalchemy.pool import StaticPool
 from app.api.dependencies import get_legacy_history_repository, get_meta_session
 from app.api.routers import admin_router as module
 from app.conf.app_config import app_config
+from app.conf.system_settings import SystemConfig
 from app.models.query_history import QueryHistoryMySQL
 from app.repositories.mysql.meta.query_history_repository import QueryHistoryRepository
 from app.services.admin_audit import AdminAudit
@@ -40,7 +41,12 @@ class AsyncAdapter:
 def client(tmp_path, monkeypatch):
     config = deepcopy(app_config)
     config.llm.api_key = "secret-not-for-response"
-    settings = AdminSettingsService(tmp_path / "settings.json", config)
+    config.llm.base_url = "https://model.example/v1"
+    settings = AdminSettingsService(
+        tmp_path / "settings.json",
+        config,
+        system=SystemConfig(tmp_path / "system.json"),
+    )
     metadata_path = tmp_path / "meta.yaml"
     metadata_path.write_text(
         yaml.safe_dump({"tables": [], "metrics": []}), encoding="utf-8"
@@ -100,12 +106,55 @@ def test_admin_settings_save_read_conflict_and_audit(client):
     payload["llm"]["model_name"] = "new-model"
     response = client.put("/api/admin/settings", json=payload)
     assert response.status_code == 200
-    assert response.json()["restart_required"]
+    assert response.json()["restart_required"] is False
+    assert response.json()["effective"]["llm"]["model_name"] == "new-model"
+    assert client.get("/api/admin/settings").json() == response.json()
     assert "secret-not-for-response" not in response.text
     assert client.put("/api/admin/settings", json=payload).status_code == 409
     assert (
         client.get("/api/admin/audit").json()["items"][0]["action"] == "settings.save"
     )
+
+
+def test_system_settings_save_reload_conflict_and_audit(client, tmp_path):
+    endpoint = "/api/admin/system-settings"
+    payload = client.get(endpoint).json()
+    payload["settings"].update(
+        query_timeout=251, sql_corrections=0, input_price=0.25, output_price=0
+    )
+    saved = client.put(endpoint, json=payload)
+    assert saved.status_code == 200
+    assert saved.json()["settings"] == payload["settings"]
+    assert saved.json()["revision"] != payload["revision"]
+    assert client.put(endpoint, json=payload).status_code == 409
+    assert client.get(endpoint).json() == saved.json()
+    assert SystemConfig(tmp_path / "system.json").read() == saved.json()
+    entries = client.get("/api/admin/audit").json()["items"]
+    assert [entry["action"] for entry in entries] == ["system.settings.save"]
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"max_rows": 0},
+        {"sql_corrections": 6},
+        {"model_concurrency": True},
+        {"input_price": -1},
+        {"pools": {"meta_size": 5}},
+        {"logs": {"directory": "logs/../other"}},
+    ],
+)
+def test_invalid_system_settings_leave_no_changes(client, tmp_path, patch):
+    endpoint = "/api/admin/system-settings"
+    original = client.get(endpoint).json()
+    payload = deepcopy(original)
+    if "logs" in patch:
+        payload["settings"]["logs"].update(patch["logs"])
+    else:
+        payload["settings"].update(patch)
+    assert client.put(endpoint, json=payload).status_code == 422
+    assert client.get(endpoint).json() == original
+    assert not (tmp_path / "system.json").exists()
 
 
 def test_metadata_write_roundtrip_validation_and_conflict(client):
@@ -164,3 +213,28 @@ def test_approved_query_filter_and_withdrawal(client):
     assert client.get("/api/admin/queries?review=approved").json()["total"] == 1
     assert client.put(url + "?approved=false", json={}).status_code == 200
     assert client.get("/api/admin/queries?review=approved").json()["total"] == 0
+
+
+def test_warehouse_save_switches_factory_without_restart(client, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    service = module.settings_service
+    checked = AsyncMock()
+    monkeypatch.setattr(service, "_check_pool", checked)
+    initial = client.get("/api/admin/settings").json()
+    body = {"revision": initial["revision"]}
+    for name, values in initial["saved"].items():
+        body[name] = {k: v for k, v in values.items() if not k.endswith("_set")}
+    body["db_dw"].update(database="warehouse_new", password="database-canary")
+    original = service.managers["db_meta"].pool
+    response = client.put("/api/admin/settings", json=body)
+    assert response.status_code == 200
+    assert response.json()["effective"]["db_dw"]["database"] == "warehouse_new"
+    assert response.json()["restart_required"] is False
+    assert "database-canary" not in response.text
+    assert service.managers["db_dw"].engine.url.database == "warehouse_new"
+    assert service.managers["db_meta"].pool is original
+    assert client.get("/api/admin/settings").json() == response.json()
+    assert client.put("/api/admin/settings", json=body).status_code == 409
+    checked.assert_awaited_once()
+    assert "重启" not in client.get("/api/admin/audit").text

@@ -350,6 +350,19 @@ class MetaKnowledgeService:
         await self.metric_qdrant_repository.upsert(ids, embeddings, payloads)
         return len(set(ids))
 
+    async def reindex_catalog(self, catalog: dict, progress):
+        """Embed exactly the published catalog without importing draft metadata."""
+        columns = [
+            ColumnInfo(**{**column, "table_id": table.get("id", table["name"])})
+            for table in catalog["tables"]
+            for column in table["columns"]
+        ]
+        metrics = [MetricInfo(**metric) for metric in catalog["metrics"]]
+        progress("正在重建已发布的字段向量")
+        await self._save_column_info_to_qdrant(columns)
+        progress("正在重建已发布的指标向量")
+        await self._save_metrics_to_qdrant(metrics)
+
     async def build(
         self,
         config_path: Path,

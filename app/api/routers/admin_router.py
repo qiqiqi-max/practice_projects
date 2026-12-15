@@ -3,12 +3,16 @@
 import asyncio
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.admin_access import AdminRoute
-from app.api.dependencies import get_legacy_history_repository, get_meta_session
+from app.api.dependencies import (
+    Databases,
+    get_legacy_history_repository,
+    get_meta_session,
+)
 from app.api.pilot_auth import require_admin_access
 from app.api.schemas.admin_knowledge_schema import MetadataUpdate, ReleaseSelection
 from app.api.schemas.admin_settings_schema import (
@@ -19,12 +23,10 @@ from app.api.schemas.admin_settings_schema import (
 from app.api.schemas.query_history_schema import QueryHistoryItem
 from app.clients.embedding_client_manager import embedding_client_manager
 from app.clients.es_client_manager import es_client_manager
-from app.clients.mysql_client_manager import (
-    dw_mysql_client_manager,
-    meta_mysql_client_manager,
-)
 from app.clients.qdrant_client_manager import qdrant_client_manager
 from app.conf.app_config import app_config
+from app.conf.runtime_settings import RuntimeUpdate
+from app.conf.system_settings import SystemUpdate
 from app.core.log import logger
 from app.core.maintenance import maintenance
 from app.core.operations import operations
@@ -37,6 +39,7 @@ from app.repositories.qdrant.column_qdrant_repository import ColumnQdrantReposit
 from app.repositories.qdrant.metric_qdrant_repository import MetricQdrantRepository
 from app.services.admin_queries import list_queries
 from app.services.admin_runtime import audit, knowledge_service, settings_service
+from app.services.runtime_switch import RuntimeSwitch, read_runtime
 
 admin_router = APIRouter(
     prefix="/api/admin",
@@ -53,10 +56,59 @@ async def settings():
 
 @admin_router.put("/settings")
 async def save_settings(payload: SettingsUpdate):
-    result = await asyncio.to_thread(settings_service.save, payload)
+    result = await settings_service.save(payload)
     await asyncio.to_thread(
-        audit.record, "settings.save", "done", "连接与模型配置已保存，重启后应用。"
+        audit.record,
+        "settings.save",
+        "done",
+        "配置已保存并生效，新查询将使用最新配置。",
     )
+    return result
+
+
+@admin_router.get("/system-settings")
+async def system_settings():
+    return settings_service.system.read()
+
+
+@admin_router.put("/system-settings")
+async def save_system_settings(payload: SystemUpdate):
+    try:
+        result = await settings_service.save_system(payload)
+    except OSError:
+        raise HTTPException(
+            503, "无法写入系统配置，请检查存储目录权限和可用空间。"
+        ) from None
+    try:
+        await asyncio.to_thread(
+            audit.record, "system.settings.save", "done", "系统配置已保存并生效。"
+        )
+    except OSError:
+        logger.error("系统配置已生效，操作审计写入失败")
+    return result
+
+
+@admin_router.get("/runtime-settings")
+async def runtime_settings(request: Request):
+    return read_runtime(request.app.state)
+
+
+@admin_router.get("/runtime-settings/progress")
+async def runtime_progress(request: Request):
+    return {"stage": request.app.state.runtime_gate.stage}
+
+
+@admin_router.put("/runtime-settings")
+async def save_runtime_settings(request: Request, payload: RuntimeUpdate):
+    try:
+        result = await RuntimeSwitch(request.app.state, payload).run()
+    except HTTPException as error:
+        if error.status_code != 409:
+            _record_knowledge_audit(
+                "runtime.settings.save", "error", "运行配置校验或切换失败。"
+            )
+        raise
+    _record_knowledge_audit("runtime.settings.save", "done", "运行配置已保存并生效。")
     return result
 
 
@@ -79,7 +131,7 @@ async def test_model(payload: ModelSettingsInput):
 
 
 @admin_router.get("/schema")
-async def schema():
+async def schema(databases: Databases):
     def read(connection):
         inspector = inspect(connection)
         tables = []
@@ -106,7 +158,7 @@ async def schema():
 
     try:
         async with asyncio.timeout(15):
-            async with dw_mysql_client_manager.engine.connect() as connection:
+            async with databases.dw.engine.connect() as connection:
                 return await connection.run_sync(read)
     except Exception:
         raise HTTPException(
@@ -144,7 +196,8 @@ def _record_knowledge_audit(action: str, status: str, message: str) -> None:
 
 @admin_router.post("/builds", status_code=202)
 async def start_build():
-    result = await knowledge_service.start_build()
+    async with knowledge_service.source_lock:
+        result = await knowledge_service.start_build()
     _record_knowledge_audit(
         "knowledge.build", "running", "已启动候选构建，进度见构建记录。"
     )
@@ -158,11 +211,12 @@ async def list_releases():
 
 @admin_router.post("/releases/{version}/activate")
 async def activate_release(version: str, payload: ReleaseSelection):
-    result = await knowledge_service.activate(
-        version,
-        expected_active=payload.expected_active,
-        expected_epoch=payload.expected_epoch,
-    )
+    async with knowledge_service.source_lock:
+        result = await knowledge_service.activate(
+            version,
+            expected_active=payload.expected_active,
+            expected_epoch=payload.expected_epoch,
+        )
     _record_knowledge_audit(
         "knowledge.release.activate",
         "done",
@@ -173,9 +227,11 @@ async def activate_release(version: str, payload: ReleaseSelection):
 
 @admin_router.post("/releases/rollback")
 async def rollback_release(payload: ReleaseSelection):
-    result = await knowledge_service.rollback(
-        expected_active=payload.expected_active, expected_epoch=payload.expected_epoch
-    )
+    async with knowledge_service.source_lock:
+        result = await knowledge_service.rollback(
+            expected_active=payload.expected_active,
+            expected_epoch=payload.expected_epoch,
+        )
     _record_knowledge_audit(
         "knowledge.release.rollback",
         "done",
@@ -251,7 +307,7 @@ async def audit_items(limit: Annotated[int, Query(ge=1, le=200)] = 50):
 
 
 @admin_router.get("/overview")
-async def overview():
+async def overview(databases: Databases):
     metadata = await asyncio.to_thread(knowledge_service.read_metadata)
     settings = await asyncio.to_thread(settings_service.read)
     services = []
@@ -273,13 +329,13 @@ async def overview():
 
     services.extend(
         await asyncio.gather(
-            database_probe("元数据库 MySQL", meta_mysql_client_manager),
-            database_probe("业务数仓 MySQL", dw_mysql_client_manager),
+            database_probe("元数据库 MySQL", databases.meta),
+            database_probe("业务数仓 MySQL", databases.dw),
         )
     )
     try:
         async with asyncio.timeout(5):
-            async with meta_mysql_client_manager.session_factory() as session:
+            async with databases.meta.session_factory() as session:
                 rows = (
                     await session.execute(
                         select(QueryHistoryMySQL.status, func.count()).group_by(
@@ -333,7 +389,8 @@ async def overview():
                 "message": "连接正常" if healthy else "连接失败",
             }
         )
-    configured = bool(app_config.llm.api_key and app_config.llm.base_url)
+    model = settings["effective"]["llm"]
+    configured = bool(model["api_key_set"] and model["base_url"])
     services.append(
         {
             "name": "大模型",
@@ -344,7 +401,7 @@ async def overview():
         }
     )
     return {
-        "mode": "local",
+        "mode": "local" if app_config.local_mode else "external",
         "demo_mode": app_config.demo_mode,
         "maintenance": maintenance.snapshot(),
         "counts": {

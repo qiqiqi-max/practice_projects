@@ -7,11 +7,11 @@ FastAPI 应用生命周期管理
 """
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.agent.llm import llm
+from app.agent.llm import build_model
 from app.clients.embedding_client_manager import embedding_client_manager
 from app.clients.es_client_manager import es_client_manager
 from app.clients.model_http import model_lifespan
@@ -52,9 +52,20 @@ async def refresh_knowledge_readiness(service) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    with hold_knowledge_lock(knowledge_service.state_dir):
+    app.state.storage_lock = ExitStack()
+    app.state.storage_lock.enter_context(
+        hold_knowledge_lock(knowledge_service.state_dir)
+    )
+    try:
         async with _run_lifespan(app):
             yield
+    finally:
+        app.state.storage_lock.close()
+
+
+async def start_model_pool(stack: AsyncExitStack):
+    llm = build_model(app_config.llm)
+    await stack.enter_async_context(model_lifespan(llm, llm.create_client()))
 
 
 @asynccontextmanager
@@ -165,12 +176,12 @@ async def _run_lifespan(app: FastAPI):
 
     # yield 之前是启动逻辑，yield 之后是关闭逻辑；中间阶段由 FastAPI 正常处理请求
     try:
-        if app_config.demo_mode:
-            yield
-        else:
-            async with model_lifespan(llm, llm.create_client()):
-                yield
+        app.state.model_stack = AsyncExitStack()
+        if not app_config.demo_mode:
+            await start_model_pool(app.state.model_stack)
+        yield
     finally:
+        await app.state.model_stack.aclose()
         await knowledge_service.close()
         # 即使服务取消也释放应用资源。
         await qdrant_client_manager.close()

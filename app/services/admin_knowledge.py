@@ -44,11 +44,15 @@ class AdminKnowledgeService:
     def __init__(self, config_path: Path, state_dir: Path):
         self.config_path = config_path
         self.state_dir = state_dir
-        self._state_path = state_dir / "knowledge.json"
         self._lock = RLock()
+        self.source_lock = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
         self.on_complete = None
         self.enforce_pilot_contract = False
+
+    @property
+    def _state_path(self):
+        return self.state_dir / "knowledge.json"
 
     def _state(self) -> dict:
         try:
@@ -90,6 +94,27 @@ class AdminKnowledgeService:
     def active_version(self) -> str:
         with self._lock:
             return self._state()["active_version"]
+
+    def published_versions(self) -> list[str]:
+        """Only published knowledge may be sent to a replacement provider."""
+        with self._lock:
+            state = self._state()
+            return [
+                version
+                for version in (state["active_version"], state["previous_version"])
+                if version and (version != LEGACY_VERSION or state["legacy_available"])
+            ]
+
+    async def verify_previous(self) -> None:
+        with self._lock:
+            state = self._state()
+            version = state["previous_version"]
+            if not version or (
+                version == LEGACY_VERSION and not state["legacy_available"]
+            ):
+                return
+            counts = self._target_counts(state, version)
+        await self._verify_version(version, counts)
 
     def pin_active_version(self) -> str:
         with self._lock:
@@ -192,12 +217,15 @@ class AdminKnowledgeService:
             previous, expected_active=expected_active, expected_epoch=epoch
         )
 
-    async def verify_active(self) -> None:
+    async def verify_active(self, *, meta_factory=None) -> None:
         with self._lock:
             state = self._state()
             version = state["active_version"]
             counts = self._target_counts(state, version)
-        await self._verify_version(version, counts)
+        if meta_factory is None:
+            await self._verify_version(version, counts)
+        else:
+            await self._verify_version(version, counts, meta_factory=meta_factory)
 
     def read_metadata(self) -> dict:
         with self._lock:
@@ -424,7 +452,9 @@ class AdminKnowledgeService:
         await self._verify_version(version, counts)
         return counts
 
-    async def _verify_version(self, version: str, counts: dict | None = None) -> dict:
+    async def _verify_version(
+        self, version: str, counts: dict | None = None, *, meta_factory=None
+    ) -> dict:
         from app.clients.es_client_manager import es_client_manager
         from app.clients.mysql_client_manager import meta_mysql_client_manager
         from app.clients.qdrant_client_manager import qdrant_client_manager
@@ -452,7 +482,8 @@ class AdminKnowledgeService:
             vectors = info.config.params.vectors
             if getattr(vectors, "size", None) != app_config.qdrant.embedding_size:
                 raise RuntimeError("向量集合维度与当前运行配置不一致")
-        async with meta_mysql_client_manager.session_factory() as session:
+        factory = meta_factory or meta_mysql_client_manager.session_factory
+        async with factory() as session:
             repository = (
                 MetaMySQLRepository(session)
                 if version == LEGACY_VERSION

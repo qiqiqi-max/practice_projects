@@ -16,7 +16,8 @@ from pydantic import (
     model_validator,
 )
 
-from app.conf.app_config import resolve_project_path
+from app.conf.app_config import app_config, resolve_project_path
+from app.conf.runtime_settings import AuthInput, RuntimeRecord
 
 Identifier = Annotated[
     str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -131,7 +132,36 @@ def parse_access_policy(raw: bytes) -> AccessPolicy:
     return AccessPolicy.model_validate(yaml.safe_load(raw.decode("utf-8")))
 
 
+def build_pilot_settings(auth: AuthInput) -> PilotAuthSettings | None:
+    if not auth.enabled:
+        return None
+    if (
+        not auth.policy_path.strip()
+        or not auth.client_secret
+        or not auth.session_secret
+    ):
+        raise ValueError("缺少策略路径或密钥")
+    path = resolve_project_path(auth.policy_path)
+    return PilotAuthSettings(
+        issuer=auth.issuer,
+        public_origin=auth.public_origin,
+        client_id=auth.client_id,
+        client_secret=auth.client_secret,
+        session_secret=auth.session_secret,
+        policy_path=path,
+        policy=parse_access_policy(read_policy_file(path)),
+    )
+
+
 def load_pilot_auth_settings() -> PilotAuthSettings | None:
+    saved = RuntimeRecord.load(app_config.runtime_path)
+    if saved and saved.auth is not None:
+        try:
+            return build_pilot_settings(saved.auth)
+        except OSError, ValueError, yaml.YAMLError:
+            raise RuntimeError(
+                "后台企业登录配置无效，请检查策略文件和运行配置"
+            ) from None
     mode = os.getenv("SDQA_AUTH_MODE", "local").strip().casefold()
     if mode == "local":
         return None

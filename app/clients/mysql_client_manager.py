@@ -8,7 +8,10 @@ MySQL 客户端管理器
 """
 
 import asyncio
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 
+import anyio
 from sqlalchemy import URL, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -17,18 +20,52 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.conf.app_config import DBConfig, app_config
+from app.conf.system_settings import PoolOptions, SystemSettings, system_config
+from app.core.log import logger
+
+
+@dataclass
+class MySQLPool:
+    config: DBConfig
+    engine: AsyncEngine | None = None
+    session_factory: async_sessionmaker | None = None
+    users: int = 0
+    retired: bool = False
+
+    async def retire(self):
+        self.retired = True
+        if self.users or self.engine is None:
+            return
+        with anyio.CancelScope(shield=True):
+            try:
+                await self.engine.dispose()
+            except Exception as exc:
+                # Never surface a driver error (or credentials) after a successful swap.
+                logger.warning("关闭旧数据库连接池失败 ({})", type(exc).__name__)
 
 
 class MySQLClientManager:
-    """管理 MySQL Engine 和 Session 工厂"""
+    """Keep a stable handle while replacing the whole pool on the API loop."""
 
-    def __init__(self, config: DBConfig):
-        # Engine 是数据库连接层核心对象，底层会维护连接池
-        self.engine: AsyncEngine | None = None
-        # session_factory 用来按需创建新的 AsyncSession
-        self.session_factory = None
-        # 保存数据库配置，后面拼接连接地址要用
-        self.config = config
+    def __init__(self, config: DBConfig, *, is_meta: bool = False):
+        self.is_meta = is_meta
+        self.pool = MySQLPool(config)
+
+    @property
+    def config(self):
+        return self.pool.config
+
+    @property
+    def engine(self):
+        return self.pool.engine
+
+    @property
+    def session_factory(self):
+        return self.pool.session_factory
+
+    @session_factory.setter
+    def session_factory(self, value):
+        self.pool.session_factory = value
 
     def _get_url(self) -> URL:
         """
@@ -45,24 +82,55 @@ class MySQLClientManager:
             query={"charset": "utf8mb4"},
         )
 
-    def init(self):
-        """初始化 Engine 和 Session 工厂"""
-        # 创建异步 Engine，相当于先把“数据库连接能力”准备好
-        self.engine = create_async_engine(self._get_url(), pool_size=10)
-        # 基于 Engine 创建 Session 工厂，后面真正查库时再拿 session
-        self.session_factory = async_sessionmaker(
-            self.engine, autoflush=True, expire_on_commit=False
+    def init(self, options: PoolOptions | None = None):
+        options = options or system_config.current.pools
+        engine = create_async_engine(
+            self._get_url(),
+            pool_size=options.meta_size if self.is_meta else options.dw_size,
+            max_overflow=options.max_overflow,
+            pool_timeout=options.wait_seconds,
+            connect_args={"connect_timeout": 5},
+        )
+        self.pool = MySQLPool(
+            self.config,
+            engine,
+            async_sessionmaker(engine, autoflush=True, expire_on_commit=False),
         )
 
     async def close(self):
-        """释放连接池资源"""
-        if self.engine is not None:
-            await self.engine.dispose()
+        await self.pool.retire()
+
+
+@dataclass(frozen=True)
+class DatabaseSnapshot:
+    meta: MySQLPool
+    dw: MySQLPool
+    settings: SystemSettings
+
+
+@asynccontextmanager
+async def pin_databases():
+    """Lease both pools together until all sessions and SSE cleanup have finished."""
+    snapshot = DatabaseSnapshot(
+        meta_mysql_client_manager.pool,
+        dw_mysql_client_manager.pool,
+        system_config.current,
+    )
+    pools = (snapshot.meta, snapshot.dw)
+    for pool in pools:
+        pool.users += 1
+    try:
+        yield snapshot
+    finally:
+        for pool in pools:
+            pool.users -= 1
+            if pool.retired and not pool.users:
+                await pool.retire()
 
 
 # 一套连元数据库，一套连数仓模拟库
 # 后续由不同 repository 按职责分别使用
-meta_mysql_client_manager = MySQLClientManager(app_config.db_meta)
+meta_mysql_client_manager = MySQLClientManager(app_config.db_meta, is_meta=True)
 dw_mysql_client_manager = MySQLClientManager(app_config.db_dw)
 
 if __name__ == "__main__":

@@ -8,9 +8,11 @@ Embedding 客户端管理器
 import asyncio
 from typing import Optional
 
-from langchain_huggingface import HuggingFaceEndpointEmbeddings
-
-from app.clients.embedding_client import EmbeddingClient, LocalEmbeddingClient
+from app.clients.embedding_client import (
+    EmbeddingClient,
+    LocalEmbeddingClient,
+    RemoteEmbeddingClient,
+)
 from app.conf.app_config import EmbeddingConfig, app_config, resolve_project_path
 
 
@@ -34,7 +36,9 @@ class EmbeddingClientManager:
                     expected_dimension=app_config.qdrant.embedding_size,
                 )
             else:
-                self.client = HuggingFaceEndpointEmbeddings(model=self._get_url())
+                self.client = RemoteEmbeddingClient(
+                    self._get_url(), app_config.qdrant.embedding_size
+                )
         except Exception:
             self.client = None
 

@@ -9,13 +9,12 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 
+import anyio
 import httpx
 
+from app.conf.system_settings import system_config
 from app.core.query_metrics import QueryMetrics
 
-MAX_CONCURRENCY = 5
-MAX_RETRIES = 2
-MAX_WAIT_SECONDS = 10
 POOL_LIMITS = httpx.Limits(
     max_connections=20, max_keepalive_connections=10, keepalive_expiry=30
 )
@@ -33,30 +32,69 @@ MODEL_MESSAGES = {
 class ModelRuntime:
     owner: object
     client: httpx.AsyncClient
-    slots: asyncio.Semaphore
+    slots: anyio.CapacityLimiter | asyncio.Semaphore
+    users: int = 0
 
 
-_runtimes: dict[asyncio.AbstractEventLoop, ModelRuntime] = {}
+class ModelPool:
+    """Share one concurrency limit across active and retiring clients."""
+
+    def __init__(self, owner, client):
+        self.current = ModelRuntime(
+            owner,
+            client,
+            anyio.CapacityLimiter(system_config.current.model_concurrency),
+        )
+        self.live = {id(owner): self.current}
+
+    @asynccontextmanager
+    async def acquire(self, owner):
+        old = self.current
+        if old.owner is not owner:
+            self.current = ModelRuntime(owner, owner.create_client(), old.slots)
+            self.live[id(owner)] = self.current
+        runtime = self.current
+        runtime.users += 1
+        try:
+            if old is not runtime and not old.users:
+                await self._close(old)
+            yield runtime.owner
+        finally:
+            runtime.users -= 1
+            if runtime is not self.current and not runtime.users:
+                await self._close(runtime)
+
+    async def _close(self, runtime):
+        self.live.pop(id(runtime.owner))
+        with anyio.CancelScope(shield=True):
+            await runtime.client.aclose()
+
+
+_pools: dict[asyncio.AbstractEventLoop, ModelPool] = {}
 
 
 @asynccontextmanager
 async def model_lifespan(owner: object, client: httpx.AsyncClient):
     loop = asyncio.get_running_loop()
-    async with client:
-        if loop in _runtimes:
-            raise RuntimeError("Model runtime already active on this event loop")
-        _runtimes[loop] = ModelRuntime(
-            owner, client, asyncio.Semaphore(MAX_CONCURRENCY)
-        )
-        try:
-            yield
-        finally:
-            del _runtimes[loop]
+    if loop in _pools:
+        await client.aclose()
+        raise RuntimeError("Model runtime already active on this event loop")
+    pool = _pools[loop] = ModelPool(owner, client)
+    try:
+        yield
+    finally:
+        del _pools[loop]
+        for runtime in list(pool.live.values()):
+            await pool._close(runtime)
+
+
+def current_pool() -> ModelPool | None:
+    return _pools.get(asyncio.get_running_loop())
 
 
 def current_runtime(owner: object) -> ModelRuntime | None:
-    runtime = _runtimes.get(asyncio.get_running_loop())
-    return runtime if runtime and runtime.owner is owner else None
+    pool = current_pool()
+    return pool.live.get(id(owner)) if pool else None
 
 
 def classify(error: httpx.HTTPError) -> tuple[str, bool]:
@@ -109,6 +147,7 @@ async def post_chat(
     headers: dict,
     body: dict,
     retries: int,
+    max_wait: int,
     metrics: QueryMetrics | None,
 ) -> dict:
     for attempt in range(retries + 1):
@@ -137,7 +176,7 @@ async def post_chat(
             delay = (
                 retry_delay(error, attempt) if retryable and attempt < retries else None
             )
-            if delay is None or delay > MAX_WAIT_SECONDS:
+            if delay is None or delay > max_wait:
                 if metrics:
                     metrics.model_error_type = code
                 raise

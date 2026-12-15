@@ -246,11 +246,11 @@ def _context(dw_repository):
     )
 
 
-def _run_graph(dw_repository, query=QUERY):
+def _run_graph(dw_repository, query=QUERY, **state):
     async def exercise():
         events, final_state = [], None
         async for mode, chunk in graph_module.graph.astream(
-            input=DataAgentState(query=query),
+            input=DataAgentState(query=query, **state),
             context=_context(dw_repository),
             stream_mode=["custom", "values"],
         ):
@@ -355,22 +355,24 @@ def test_graph_corrects_sql_once_after_validation_error(monkeypatch):
     assert events[-1]["type"] == "result"
 
 
-def test_graph_stops_after_max_corrections_without_running_sql(monkeypatch):
+@pytest.mark.parametrize("max_corrections", [0, 2, 5])
+def test_graph_stops_after_max_corrections_without_running_sql(
+    monkeypatch, max_corrections
+):
     calls = _install_fake_llms(monkeypatch, correct_sql_response=GENERATED_SQL)
-    errors = ["bad sql 1", "bad sql 2", "bad sql 3"]
+    errors = [f"bad sql {n + 1}" for n in range(max_corrections + 1)]
     dw_repository = _FakeDWRepository(errors)
 
-    events, state = _run_graph(dw_repository)
+    events, state = _run_graph(dw_repository, sql_corrections=max_corrections)
 
-    max_corrections = graph_module.MAX_SQL_CORRECTIONS
-    assert len(calls.prompts["correct_sql"]) == max_corrections
+    assert len(calls.prompts.get("correct_sql", [])) == max_corrections
     assert len(dw_repository.validated) == max_corrections + 1
     assert dw_repository.ran == []
-    assert state["sql_retry_count"] == max_corrections
+    assert state.get("sql_retry_count", 0) == max_corrections
     # 失败事件带上最后一次未通过校验的 SQL，便于排查
     assert events[-1] == {
         "type": "error",
-        "message": "bad sql 3",
+        "message": f"bad sql {max_corrections + 1}",
         "sql": GENERATED_SQL,
     }
     assert ("SQL校验失败", "error") in _progress(events)

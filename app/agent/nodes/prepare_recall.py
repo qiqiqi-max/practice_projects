@@ -37,7 +37,7 @@ async def prepare_recall(state: DataAgentState, runtime: Runtime[DataAgentContex
         prompt = PromptTemplate(
             template=load_prompt("prepare_recall"), input_variables=["query"]
         )
-        chain = prompt | llm | JsonOutputParser()
+        chain = prompt | runtime.context.get("llm", llm) | JsonOutputParser()
         try:
             with measure_phase(metrics, "recall.shared.expand"):
                 groups = KeywordGroups.model_validate(

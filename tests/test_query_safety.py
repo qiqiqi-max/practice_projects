@@ -198,10 +198,13 @@ class _FakeDWSession:
 def test_run_reports_truncation_only_when_extra_row_exists(
     monkeypatch, sql, available, expected_rows, expected_truncated, expected_limit
 ):
-    monkeypatch.setattr(DWMySQLRepository, "MAX_RESULT_ROWS", 3)
+    from app.conf.system_settings import SystemSettings
+
     session = _FakeDWSession(available)
 
-    rows, truncated = asyncio.run(DWMySQLRepository(session).run(sql))
+    rows, truncated = asyncio.run(
+        DWMySQLRepository(session, settings=SystemSettings(max_rows=3)).run(sql)
+    )
 
     assert len(rows) == expected_rows
     assert truncated is expected_truncated

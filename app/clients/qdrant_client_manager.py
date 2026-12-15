@@ -42,7 +42,9 @@ class QdrantClientManager:
                     path=str(storage_path), check_compatibility=False
                 )
             else:
-                self.client = AsyncQdrantClient(url=self._get_url())
+                self.client = AsyncQdrantClient(
+                    url=self._get_url(), trust_env=False, check_compatibility=False
+                )
         except Exception:
             self.client = None
 

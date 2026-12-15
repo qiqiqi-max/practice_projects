@@ -95,7 +95,7 @@ async def assess_query(state: DataAgentState, runtime: Runtime[DataAgentContext]
                     for table in catalog["tables"]
                 ],
             }
-            chain = prompt | llm | JsonOutputParser()
+            chain = prompt | runtime.context.get("llm", llm) | JsonOutputParser()
             result = await chain.ainvoke(
                 {
                     "catalog": json.dumps(

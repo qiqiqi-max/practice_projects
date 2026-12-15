@@ -49,7 +49,8 @@ async def validate_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]
                     sql,
                     state["table_infos"],
                     required_columns=assessment["required_columns"],
-                    database=app_config.db_dw.database,
+                    database=getattr(dw_mysql_repository, "database", None)
+                    or app_config.db_dw.database,
                     metric_formulas=formulas,
                     unique_keys=unique_keys,
                     column_types=column_types,

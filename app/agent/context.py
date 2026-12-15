@@ -11,6 +11,7 @@ Context 用来保存一次图执行过程中不参与状态合并的外部依赖
 from collections.abc import Awaitable, Callable
 from typing import NotRequired, TypedDict
 
+from app.agent.llm import RequestsChatModel
 from app.clients.embedding_client import EmbeddingClient
 from app.core.query_metrics import QueryMetrics
 from app.repositories.es.value_es_repository import ValueESRepository
@@ -37,3 +38,4 @@ class DataAgentContext(TypedDict):
     dw_mysql_repository: DWMySQLRepository
     approved_examples: NotRequired[Callable[[], Awaitable[list]]]
     query_metrics: NotRequired[QueryMetrics]
+    llm: NotRequired[RequestsChatModel]

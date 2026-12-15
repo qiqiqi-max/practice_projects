@@ -21,6 +21,62 @@ def smoke(browser, width):
     page.on("pageerror", lambda error: errors.append(str(error)))
     requests = []
     votes = []
+    runtime = {
+        "revision": "start",
+        "mode": "local",
+        "local_mode": True,
+        "local_data_dir": ".local-data",
+        "storage_root": "/data",
+        "auth": {
+            "enabled": False,
+            "issuer": "",
+            "client_id": "",
+            "public_origin": "",
+            "policy_path": "",
+            "client_secret_set": False,
+            "session_secret_set": False,
+        },
+        "retrieval": {
+            "model_path": "models/example",
+            "dimension": 1024,
+            "embedding_host": "localhost",
+            "embedding_port": 8081,
+            "qdrant_host": "localhost",
+            "qdrant_port": 6333,
+            "es_host": "localhost",
+            "es_port": 9200,
+        },
+    }
+    system = {
+        "revision": "first",
+        "settings": {
+            "query_timeout": 120,
+            "sql_timeout": 30,
+            "max_rows": 1000,
+            "sql_corrections": 2,
+            "model_concurrency": 5,
+            "model_timeout": 120,
+            "model_retries": 2,
+            "retry_wait": 10,
+            "input_price": None,
+            "output_price": None,
+            "pools": {
+                "meta_size": 10,
+                "dw_size": 10,
+                "max_overflow": 10,
+                "wait_seconds": 30,
+            },
+            "logs": {
+                "console_enabled": True,
+                "console_level": "INFO",
+                "file_enabled": True,
+                "file_level": "INFO",
+                "directory": "logs",
+                "rotation": "10 MB",
+                "retention": "7 days",
+            },
+        },
+    }
     item = {
         "id": "4b640237-7726-4310-a925-70bb4c614c7a",
         "query": "统计2025年3月各品牌的GMV",
@@ -79,6 +135,23 @@ def smoke(browser, width):
                     },
                 }
             )
+        elif path == "/api/admin/runtime-settings":
+            if request.method == "PUT":
+                body = request.post_data_json
+                assert body["revision"] == runtime["revision"]
+                assert "client_secret_set" not in body["auth"]
+                runtime.update(body)
+                runtime.update(revision="updated", local_mode=False)
+            handler.fulfill(json=runtime)
+        elif path == "/api/admin/runtime-settings/progress":
+            handler.fulfill(json={"stage": "正在校验"})
+        elif path == "/api/admin/system-settings":
+            if request.method == "PUT":
+                assert request.post_data_json["revision"] == system["revision"]
+                system.update(
+                    settings=request.post_data_json["settings"], revision="second"
+                )
+            handler.fulfill(json=system)
         elif path == "/api/admin/queries":
             handler.fulfill(
                 json={"items": [item], "total": 1, "page": 1, "page_size": 20}
@@ -241,6 +314,54 @@ def smoke(browser, width):
         expect(button("撤回 SQL 示例")).to_be_visible()
         button("撤回 SQL 示例").click()
         expect(button("审核通过，加入 SQL 示例")).to_be_visible()
+        page.keyboard.press("Escape")
+    else:
+        page.goto("http://localhost/#/admin")
+    if width < 850:
+        button("打开导航").click()
+    button("系统配置").click()
+    expect(page.get_by_label("问数总超时", exact=True)).to_have_value("120")
+    capture("system")
+    page.get_by_label("最大返回行数", exact=True).fill("800")
+    button("模型与费用").click()
+    page.get_by_label("输入单价", exact=True).fill("0.25")
+    button("连接池").click()
+    page.get_by_label("业务数仓连接池大小", exact=True).fill("12")
+    button("日志").click()
+    page.get_by_role("switch", name="控制台日志").click()
+    page.get_by_label("文件日志级别", exact=True).select_option("WARNING")
+    button("保存配置").click()
+    expect(page.get_by_text("系统配置已保存并生效。")).to_be_in_viewport()
+    assert system["settings"]["input_price"] == 0.25
+    assert system["settings"]["pools"]["dw_size"] == 12
+    assert system["settings"]["logs"]["console_enabled"] is False
+    assert system["settings"]["logs"]["file_level"] == "WARNING"
+    button("查询与 SQL").click()
+    expect(page.get_by_label("最大返回行数", exact=True)).to_have_value("800")
+    button("运行模式").click()
+    expect(button("本地模式")).to_have_attribute("aria-pressed", "true")
+    page.locator(".adm-main").evaluate("el => el.scrollTo(0,0)")
+    capture("runtime")
+    button("外部服务模式").click()
+    button("存储管理").click()
+    page.get_by_label("数据目录", exact=True).fill("workspace-02")
+    button("企业认证").click()
+    toggle = page.get_by_role("switch", name="启用企业登录")
+    toggle.click()
+    expect(page.get_by_label("客户端密钥", exact=True)).to_have_attribute(
+        "type", "password"
+    )
+    toggle.click()
+    button("检索服务").click()
+    page.get_by_label("Qdrant 端口", exact=True).fill("6450")
+    button("保存运行环境").click()
+    expect(page.get_by_text("运行环境已更新并生效。")).to_be_in_viewport()
+    assert runtime["retrieval"]["qdrant_port"] == 6450
+    assert runtime["local_data_dir"] == "workspace-02"
+    assert runtime["mode"] == "external"
+    assert page.locator(".adm-main").evaluate(
+        "(el) => el.scrollWidth <= el.clientWidth"
+    )
     assert not errors, errors
     page.close()
     print(f"Passed {width}px")

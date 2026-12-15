@@ -5,11 +5,11 @@
 业务代码只需要导入这里的 logger，就可以使用同一套日志能力"""
 
 import sys
-from pathlib import Path
 
 from loguru import logger
 
-from app.conf.app_config import app_config
+from app.conf.app_config import resolve_project_path
+from app.conf.system_settings import LogOptions, system_config
 from app.core.context import request_id_ctx_var
 
 # 日志格式统一展示时间、级别、request_id 和调用位置，便于排查链路问题
@@ -34,23 +34,48 @@ logger.remove()
 # 生成带 request_id 注入能力的 logger，后续业务代码统一使用这个实例
 logger = logger.patch(inject_request_id)
 
-# 根据配置决定是否输出控制台日志，适合本地开发和容器标准输出采集
-if app_config.logging.console.enable:
-    logger.add(
-        sink=sys.stdout,
-        level=app_config.logging.console.level,
-        format=log_format,
-    )
 
-# 根据配置决定是否写入文件日志，并在启动时确保日志目录存在
-if app_config.logging.file.enable:
-    path = Path(app_config.logging.file.path)
-    path.mkdir(parents=True, exist_ok=True)
-    logger.add(
-        sink=path / "app.log",
-        level=app_config.logging.file.level,
-        format=log_format,
-        rotation=app_config.logging.file.rotation,
-        retention=app_config.logging.file.retention,
-        encoding="utf-8",
-    )
+class LogSinks:
+    """Stage inactive sinks before publishing a new logging configuration."""
+
+    def __init__(self, options: LogOptions):
+        self.ids = []
+        self.active = False
+        common = dict(format=log_format, filter=lambda _: self.active, diagnose=False)
+        try:
+            if options.console_enabled:
+                self.ids.append(
+                    logger.add(sys.stdout, level=options.console_level, **common)
+                )
+            if options.file_enabled:
+                directory = resolve_project_path(options.directory)
+                self.ids.append(
+                    logger.add(
+                        directory / "app.log",
+                        level=options.file_level,
+                        rotation=options.rotation,
+                        retention=options.retention,
+                        encoding="utf-8",
+                        **common,
+                    )
+                )
+        except Exception:
+            self.close()
+            raise
+
+    def close(self):
+        self.active = False
+        for sink in self.ids:
+            logger.remove(sink)
+        self.ids.clear()
+
+    def activate(self):
+        global _sinks
+        previous, _sinks = _sinks, self
+        self.active = True
+        if previous is not None:
+            previous.close()
+
+
+_sinks: LogSinks | None = None
+LogSinks(system_config.current.logs).activate()

@@ -41,7 +41,7 @@ async def filter_metric(state: DataAgentState, runtime: Runtime[DataAgentContext
         # filter_metric_info prompt 要求模型只输出 JSON 数组
         output_parser = JsonOutputParser()
         # LCEL 管道：填充提示词 -> 调用模型 -> 解析 JSON
-        chain = prompt | llm | output_parser
+        chain = prompt | runtime.context.get("llm", llm) | output_parser
 
         result = await chain.ainvoke(
             {

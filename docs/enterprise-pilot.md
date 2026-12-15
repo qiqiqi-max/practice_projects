@@ -4,6 +4,8 @@
 
 ## 接入企业身份提供方
 
+已运行的实例可在 [系统配置的企业认证分组](admin-console.md#运行环境) 填写并保存同一组参数，直接启用或切换登录服务。首次启用前仍需登记回调、准备策略文件并完成数据库迁移。后台保存的认证配置优先于下面的环境变量。
+
 1. 注册一个 OIDC Web 客户端，开启授权码流程和 S256 PKCE，回调地址填 `https://query.example.com/api/auth/callback`。项目使用 `openid` 范围和身份提供方签发的 ID Token。
 2. 把 [策略示例](../conf/pilot_access.example.yaml) 复制到 `.local-data/pilot-access.yaml`。将示例键替换为该客户端实际收到的账号 `sub`，再配置角色、部门和数仓的 `region_id`。
 3. 在部署环境中设置以下变量。客户端密钥和会话签名密钥通过环境变量注入，可用 `uv run python -c "import secrets; print(secrets.token_urlsafe(48))"` 生成签名密钥。

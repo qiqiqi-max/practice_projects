@@ -61,11 +61,14 @@ class ValueESRepository:
     ):
         self.client = client
         self.local_mode = app_config.local_mode
+        base = versioned_name(
+            self.index_name, app_config.es.namespace or LEGACY_VERSION
+        )
         self.local_path = local_path or (
-            resolve_project_path(app_config.local_data_dir) / "value_index.json"
+            resolve_project_path(app_config.local_data_dir) / f"{base}.json"
         )
         self.version = version
-        self.index_name = versioned_name(self.index_name, version)
+        self.index_name = versioned_name(base, version)
         if version != LEGACY_VERSION:
             self.local_path = (
                 self.local_path.parent
@@ -81,6 +84,18 @@ class ValueESRepository:
             return await asyncio.to_thread(self._count_local)
         response = await self.client.count(index=self.index_name)
         return int(response["count"])
+
+    async def read_values(self) -> list[ValueInfo]:
+        """Copy the published set, including its original sync selection."""
+        if self.local_mode:
+            rows = await asyncio.to_thread(self._read_local)
+            return [ValueInfo(**row) for row in rows]
+        from elasticsearch.helpers import async_scan
+
+        return [
+            ValueInfo(**hit["_source"])
+            async for hit in async_scan(self.client, index=self.index_name)
+        ]
 
     def _count_local(self) -> int:
         records = json.loads(self.local_path.read_text(encoding="utf-8"))

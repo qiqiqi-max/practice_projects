@@ -14,14 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlglot import exp, parse
 from sqlglot.errors import ParseError
 
+from app.conf.system_settings import SystemSettings, system_config
+
 
 class DWMySQLRepository:
     """负责查询数仓真实表结构和字段样例值"""
-
-    # 最终查询的服务端执行时间上限，超时由 MySQL 中断并返回 3024 错误
-    MAX_EXECUTION_TIME_MS = 30_000
-    # 最终查询最多返回的行数，避免大结果集全部读入内存并写入历史记录
-    MAX_RESULT_ROWS = 1000
 
     async def get_schema_columns(self) -> dict[str, dict[str, str]]:
         """Inspect only the currently connected business database."""
@@ -75,8 +72,16 @@ class DWMySQLRepository:
                 )
         return keys, types
 
-    def __init__(self, session: AsyncSession):
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        database: str | None = None,
+        settings: SystemSettings | None = None,
+    ):
+        self.settings = settings or system_config.current
         self.session = session
+        self.database = database
 
     @staticmethod
     def _quote_identifier(identifier: str) -> str:
@@ -196,12 +201,14 @@ class DWMySQLRepository:
 
     async def run(self, sql: str) -> tuple[list[dict], bool]:
         """执行最终 SQL，返回字典列表形式的结果行，以及结果是否被行数上限截断"""
-        max_rows = self.MAX_RESULT_ROWS
+        max_rows = self.settings.max_rows
         statement = self._parse_read_only(sql)
         # 上限多放一行用于判断截断：只有确实取到第 max_rows + 1 行才算被截断，
         # 用户自己的 LIMIT 不超过 max_rows 时保持原样，结果本身不会超过上限
         statement = self._apply_row_limit(statement, max_rows + 1)
-        statement = self._apply_execution_timeout(statement, self.MAX_EXECUTION_TIME_MS)
+        statement = self._apply_execution_timeout(
+            statement, self.settings.sql_timeout * 1000
+        )
         result = await self.session.execute(text(statement.sql(dialect="mysql")))
         rows = [dict(row) for row in result.mappings().fetchall()]
         return rows[:max_rows], len(rows) > max_rows
@@ -224,7 +231,7 @@ class DWMySQLRepository:
             f"{formula} AS `{name}`" for name, formula in projections.items()
         )
         sql = (
-            f"SELECT /*+ MAX_EXECUTION_TIME({self.MAX_EXECUTION_TIME_MS}) */ "
+            f"SELECT /*+ MAX_EXECUTION_TIME({self.settings.sql_timeout * 1000}) */ "
             f"r.region_name AS `大区`, {metric_columns}, "
             "MAX(r.name_count) AS __region_name_count\n"
             "FROM fact_order f JOIN (\n"
@@ -234,7 +241,7 @@ class DWMySQLRepository:
             "WHERE f.region_id IN :authorized_region_ids\n"
             "  AND f.date_id >= :start_date_id AND f.date_id < :end_date_id\n"
             "GROUP BY r.region_name ORDER BY r.region_name\n"
-            f"LIMIT {self.MAX_RESULT_ROWS + 1}"
+            f"LIMIT {self.settings.max_rows + 1}"
         )
         statement = text(sql).bindparams(
             bindparam("authorized_region_ids", expanding=True)
@@ -251,4 +258,4 @@ class DWMySQLRepository:
         for row in rows:
             if row.pop("__region_name_count") != 1:
                 raise ValueError("授权地区的名称映射不一致")
-        return rows[: self.MAX_RESULT_ROWS], len(rows) > self.MAX_RESULT_ROWS, sql
+        return rows[: self.settings.max_rows], len(rows) > self.settings.max_rows, sql

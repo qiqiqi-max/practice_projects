@@ -64,7 +64,6 @@ export function KnowledgePage() {
       {feedback && <Notice kind={feedback.kind}>{feedback.message}</Notice>}
       {!available && <Notice kind="warning">当前知识库不可用。请发布已校验的版本或回滚到可用版本。</Notice>}
       {!overview && <Notice kind="warning">请检查保存的元数据配置和系统状态。当前页面仍可切换已校验版本。</Notice>}
-      {overview?.restart_required && <Notice kind="warning">连接或模型配置等待重启。候选构建会使用运行中的配置。</Notice>}
       <Section title="知识库发布" action={<button className="adm-btn" disabled={resource.loading || submitting} onClick={resource.refresh}><RefreshCw size={16} />刷新</button>}>
         <div className="adm-section-body adm-stack">
           <div className="adm-build-summary">

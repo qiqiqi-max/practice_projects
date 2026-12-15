@@ -196,3 +196,46 @@
 @media (max-width: 850px) { .adm-app { grid-template-columns: minmax(0, 1fr); } .adm-sidebar { position: fixed; left: 0; top: 0; bottom: 0; width: 264px; z-index: 70; transform: translateX(-100%); visibility: hidden; transition: transform 180ms ease, visibility 180ms; } .adm-sidebar.is-open { transform: translateX(0); visibility: visible; } .adm-drawer-backdrop { display: block; position: fixed; inset: 0; background: #15294b70; z-index: 60; } .adm-menu-button, .adm-drawer-close { display: inline-flex; } .adm-drawer-close { margin-left: auto; } .adm-brand { padding-left: 0; gap: 8px; } .adm-topbar-icon { display: none; } .adm-topbar { height: 62px; padding: 0 16px; } .adm-content { padding: 24px 20px; } .adm-skip-link { left: 15px; } }
 @media (max-width: 600px) { .adm-content { padding: 22px 14px; } .adm-page-heading h1 { font-size: 23px; } .adm-page-heading { margin-bottom: 20px; } .adm-topbar .adm-inline { gap: 7px; } .adm-topbar-label { display: none; } .adm-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; } .adm-stat strong { font-size: 28px; } .adm-section-head, .adm-section-body { padding: 16px; } .adm-section-head { align-items: flex-start; } .adm-form-grid { grid-template-columns: 1fr; gap: 16px; } .adm-schema-layout { grid-template-columns: 1fr; } .adm-schema-list { border-right: 0; border-bottom: 1px solid var(--adm-border); padding: 12px; } .adm-table-picker { max-height: 185px; } .adm-table td, .adm-table th { padding-left: 14px; padding-right: 14px; } .adm-savebar { padding: 14px; } .adm-savebar > .adm-inline { width: 100%; justify-content: flex-end; } .adm-query-counts { grid-template-columns: repeat(2, 1fr); gap: 22px 0; } .adm-query-counts > div:nth-child(2) { border: 0; } .adm-workflow { padding: 18px; } .adm-build-summary { flex-wrap: wrap; gap: 12px; } .adm-build-icon { padding: 10px; } .adm-build-summary > .adm-badge { margin-left: 62px; } .adm-modal-backdrop { padding: 12px; } .adm-modal { max-height: calc(100dvh - 24px); border-radius: 8px; } .adm-modal-head { padding: 12px 16px; } .adm-modal-content { padding: 16px; } .adm-filterbar { padding: 16px; gap: 12px; } .adm-filterbar .adm-field:first-child { flex-basis: 100%; } .adm-filterbar .adm-field:nth-child(2) { flex: 1; } .adm-btn-small { margin-left: 0; margin-top: 8px; } .adm-service-list { padding: 0 16px; } .adm-service { gap: 9px; } .adm-service-icon { padding: 7px; } .adm-import-table summary span { display: inline-block; } }
 @media (prefers-reduced-motion: reduce) { .adm-app *, .adm-app *::before, .adm-app *::after { animation: none !important; transition: none !important; } }
+
+.sys-navigation { display: grid; gap: 10px; }
+.sys-nav-row { display: grid; align-items: center; grid-template-columns: 80px minmax(0, 1fr); gap: 12px; }
+.sys-nav-row > span { color: var(--adm-muted); font-weight: 600; }
+.sys-groups { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 4px; border-radius: 13px; background: #e6eaf1; }
+.sys-modes { display: grid; gap: 12px; grid-template-columns: repeat(3,minmax(0,1fr)); }
+.sys-modes button { display: grid; gap: 12px; grid-template-columns: auto 1fr auto; align-items: center; align-content: start; padding: 18px; border: 1px solid var(--adm-border); text-align: left; border-radius: 15px; }
+.sys-modes button:hover { background: #f7f9fd; }
+.sys-modes button[aria-pressed=true] { border-color: var(--adm-blue); background: #eff5ff; color: var(--adm-blue); }
+.sys-modes small { grid-column: 1 / -1; line-height: 1.65; color: var(--adm-muted); font-size: 13px; }
+.sys-endpoint { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0,1fr); gap: 20px; }
+.sys-paths code { display: block; overflow-wrap: anywhere; margin-top: 6px; color: var(--adm-muted); }
+.sys-settings .adm-field small { overflow-wrap: anywhere; }
+.sys-groups button { display: flex; justify-content: center; align-items: center; gap: 7px; border: 0; padding: 9px 16px; min-height: 42px; border-radius: 10px; color: #4a5870; font-weight: 550; }
+.sys-groups button:hover { background: #ffffff70; }
+.sys-groups button[aria-pressed="true"] { color: var(--adm-blue); background: #fff; box-shadow: 0 1px 4px #2437551f; }
+.sys-number { position: relative; }
+.sys-number input[type="number"] { padding-right: 7.5rem; font-variant-numeric: tabular-nums; }
+.sys-number span { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; font-size: 13px; color: var(--adm-muted); }
+.sys-output { display: grid; gap: 15px; }
+.sys-toggle { display: flex; justify-content: space-between; align-items: center; font-weight: 600; min-height: 44px; cursor: pointer; }
+.sys-toggle input { appearance: none; background: #bec6d4; border-radius: 30px; width: 46px; height: 27px; padding: 3px; cursor: pointer; }
+.sys-toggle input::after { content: ""; display: block; width: 21px; height: 21px; border-radius: 50%; background: white; box-shadow: 0 1px 3px #16233c33; transition: transform .18s ease; }
+.sys-toggle input:checked { background: var(--adm-blue); }
+.sys-toggle input:checked::after { transform: translateX(19px); }
+.sys-directory { grid-column: 1 / -1; }
+.sys-pool-note { padding: 15px 22px; border-top: 1px solid var(--adm-border); background: #f7f9fd; color: #425777; }
+.sys-settings .adm-savebar { position: sticky; bottom: 10px; z-index: 2; box-shadow: 0 4px 16px #18305008; border-radius: 15px; }
+.sys-settings .adm-savebar .adm-notice { flex: 1 1 240px; padding: 0; border: 0; background: transparent; }
+.sys-settings :is(input, select) { scroll-margin-bottom: 130px; }
+@media (max-width: 1040px) {
+  .sys-groups button { padding-inline: 5px; }
+  .sys-modes { grid-template-columns: 1fr; }
+}
+@media (max-width: 700px) {
+  .sys-nav-row { grid-template-columns: 1fr; gap: 6px; }
+  .sys-nav-row > span { font-size: 12px; }
+  .sys-endpoint { gap: 14px; grid-template-columns: 1fr; }
+  .sys-groups { width: 100%; display: grid; grid-template-columns: 1fr 1fr; }
+  .sys-groups button { padding-inline: 5px; }
+  .sys-settings .adm-savebar { bottom: 0; }
+  .sys-settings .adm-savebar .adm-btn { flex: 1; }
+}

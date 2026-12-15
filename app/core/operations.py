@@ -1,17 +1,10 @@
 """Bounded, process-local counters without questions, SQL, row values or identities."""
 
-import os
 from collections import Counter, deque
-from math import ceil, isfinite
+from math import ceil
 from threading import Lock
 
-
-def _price(name):
-    try:
-        value = float(os.getenv(name, ""))
-        return value if value >= 0 and isfinite(value) else None
-    except ValueError:
-        return None
+from app.conf.system_settings import system_config
 
 
 class Operations:
@@ -55,10 +48,8 @@ class Operations:
             key: sum((item["tokens"] or {}).get(key, 0) for item in samples)
             for key in ("input_tokens", "output_tokens")
         }
-        price_in, price_out = (
-            _price("SDQA_INPUT_CNY_PER_MILLION"),
-            _price("SDQA_OUTPUT_CNY_PER_MILLION"),
-        )
+        settings = system_config.current
+        price_in, price_out = settings.input_price, settings.output_price
         cost = None
         if (
             price_in is not None

@@ -22,6 +22,7 @@ from app.api.schemas.query_history_schema import (
 )
 from app.api.schemas.query_schema import QuerySchema
 from app.conf.app_config import app_config
+from app.conf.system_settings import system_config
 from app.core.maintenance import maintenance
 from app.core.query_access import QueryAccess
 from app.repositories.mysql.meta.query_history_repository import (
@@ -83,13 +84,14 @@ async def query_handler(
 
     if query.analysis_history_id and query.parent_history_id:
         raise HTTPException(422, "不能同时指定两种续问方式")
+    settings = getattr(query_service, "settings", system_config.current)
     if query.source != "default":
         if query_service.access or query_service.demo_mode or query.parent_history_id:
             raise HTTPException(403, "当前模式不允许切换数据源")
         path = local_sources().get(query.source)
         if not path:
             raise HTTPException(404, "找不到指定数据源")
-        query_service.dw_mysql_repository = SnapshotWarehouse(path)
+        query_service.dw_mysql_repository = SnapshotWarehouse(path, settings=settings)
         query_service.source = query.source
     if query.analysis_history_id:
         if query_service.demo_mode and query_service.access is None:
@@ -148,6 +150,7 @@ async def query_handler(
         # query.query 是用户问题字符串；QueryService.query 返回异步生成器供响应逐段消费
         guarded_query(),
         media_type="text/event-stream",
+        headers={"X-Query-Timeout-Seconds": str(settings.query_timeout)},
         on_close=release,
     )
 

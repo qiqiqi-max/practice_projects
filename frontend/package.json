@@ -19,6 +19,7 @@
     "write-excel-file": "^2.3.10"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@types/node": "^22.10.10",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
