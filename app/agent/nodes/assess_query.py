@@ -1,7 +1,7 @@
 """Check answerability against complete verified metadata before any SQL work."""
 
+import asyncio
 import json
-from contextlib import nullcontext
 from datetime import date
 
 from langchain_core.exceptions import OutputParserException
@@ -19,7 +19,37 @@ from app.agent.query_assessment import (
     verified_catalog,
 )
 from app.agent.state import DataAgentState
+from app.core.query_metrics import QueryMetrics, measure_phase
 from app.prompt.prompt_loader import load_prompt
+
+
+async def _load_preflight_inputs(
+    runtime: Runtime[DataAgentContext],
+    metrics: QueryMetrics | None,
+) -> tuple[dict, dict[str, dict[str, str]]]:
+    meta_repository = runtime.context["meta_mysql_repository"]
+    dw_repository = runtime.context["dw_mysql_repository"]
+
+    async def read_catalog() -> dict:
+        with measure_phase(metrics, "catalog_read"):
+            return await meta_repository.get_query_catalog()
+
+    async def read_schema() -> dict[str, dict[str, str]]:
+        with measure_phase(metrics, "schema_read"):
+            return await dw_repository.get_schema_columns()
+
+    tasks = (
+        asyncio.create_task(read_catalog()),
+        asyncio.create_task(read_schema()),
+    )
+    try:
+        raw_catalog, schema = await asyncio.gather(*tasks)
+        return raw_catalog, schema
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 async def assess_query(state: DataAgentState, runtime: Runtime[DataAgentContext]):
@@ -28,12 +58,7 @@ async def assess_query(state: DataAgentState, runtime: Runtime[DataAgentContext]
     writer({"type": "progress", "step": step, "status": "running"})
     try:
         metrics = runtime.context.get("query_metrics")
-        with metrics.phase("catalog_read") if metrics else nullcontext():
-            raw_catalog = await runtime.context[
-                "meta_mysql_repository"
-            ].get_query_catalog()
-        with metrics.phase("schema_read") if metrics else nullcontext():
-            schema = await runtime.context["dw_mysql_repository"].get_schema_columns()
+        raw_catalog, schema = await _load_preflight_inputs(runtime, metrics)
         catalog = verified_catalog(raw_catalog, schema)
         today = date.today()
         date_info = {

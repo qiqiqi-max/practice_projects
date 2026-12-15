@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from app.agent.nodes import assess_query as node
 from app.agent.query_assessment import QueryAssessment, validate_assessment
+from app.core.query_metrics import QueryMetrics
 
 CATALOG = {
     "tables": [
@@ -525,3 +526,171 @@ def test_unknown_metric_reply_does_not_propose_a_guessed_formula():
     content = json.dumps(result.reply(), ensure_ascii=False)
     assert "复购率" in content
     assert "≥2" not in content and "至少2次" not in content
+
+
+def _preflight_runtime(meta, dw, metrics=None, events=None):
+    ctx = {"meta_mysql_repository": meta, "dw_mysql_repository": dw}
+    if metrics is not None:
+        ctx["query_metrics"] = metrics
+    return SimpleNamespace(
+        context=ctx,
+        stream_writer=(events.append if events is not None else (lambda _: None)),
+    )
+
+
+def _blocking_reader(started: asyncio.Event, cleaned: asyncio.Event, state: dict):
+    async def read():
+        state["task"] = asyncio.current_task()
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            state["cancelled"] = True
+            await asyncio.sleep(0)
+            cleaned.set()
+            raise
+
+    return read
+
+
+def test_preflight_reads_concurrently_without_cross_request_cache(monkeypatch):
+    async def run():
+        started = {"catalog": asyncio.Event(), "schema": asyncio.Event()}
+        calls = {"catalog": 0, "schema": 0}
+
+        async def read_catalog():
+            calls["catalog"] += 1
+            started["catalog"].set()
+            await asyncio.wait_for(started["schema"].wait(), timeout=1.0)
+            catalog = copy.deepcopy(CATALOG)
+            if calls["catalog"] == 2:
+                catalog["tables"][0]["columns"].append(
+                    {"id": "fact_order.profit", "name": "profit", "type": "decimal"}
+                )
+            return catalog
+
+        async def read_schema():
+            calls["schema"] += 1
+            started["schema"].set()
+            await asyncio.wait_for(started["catalog"].wait(), timeout=1.0)
+            cols = {c["name"]: c["type"] for c in CATALOG["tables"][0]["columns"]}
+            cols["order_amount"] = "decimal(18,2)"
+            if calls["schema"] == 2:
+                cols["profit"] = "decimal"
+            return {"fact_order": cols}
+
+        monkeypatch.setattr(
+            node,
+            "llm",
+            RunnableLambda(lambda _: json.dumps(ready(), ensure_ascii=False)),
+        )
+        metrics, events = QueryMetrics(), []
+        runtime = _preflight_runtime(
+            SimpleNamespace(get_query_catalog=read_catalog),
+            SimpleNamespace(get_schema_columns=read_schema),
+            metrics,
+            events,
+        )
+        first = await node.assess_query({"query": "成交总额"}, runtime)
+        for ev in started.values():
+            ev.clear()
+        second = await node.assess_query({"query": "成交总额"}, runtime)
+        assert calls == {"catalog": 2, "schema": 2}
+        assert (
+            first["query_catalog"]["tables"][0]["columns"][0]["type"] == "decimal(18,2)"
+        )
+        assert len(first["query_catalog"]["tables"][0]["columns"]) == 3
+        assert len(second["query_catalog"]["tables"][0]["columns"]) == 4
+        assert (
+            len(metrics.phases["catalog_read"]) == 2
+            and len(metrics.phases["schema_read"]) == 2
+        )
+        assert [e["status"] for e in events] == [
+            "running",
+            "success",
+            "running",
+            "success",
+        ]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "mode", ["catalog_fails", "schema_fails", "catalog_cancelled", "request_cancelled"]
+)
+def test_preflight_cancels_and_waits_on_failure_or_cancel(mode):
+    class CatalogReadError(RuntimeError):
+        pass
+
+    class SchemaReadError(ValueError):
+        pass
+
+    async def run():
+        started = {"catalog": asyncio.Event(), "schema": asyncio.Event()}
+        cleaned = {"catalog": asyncio.Event(), "schema": asyncio.Event()}
+        states = {"catalog": {}, "schema": {}}
+
+        async def fail_with(peer: str, exc: BaseException):
+            await asyncio.wait_for(started[peer].wait(), timeout=1.0)
+            raise exc
+
+        errors = {
+            "catalog_fails": ("catalog", CatalogReadError("meta failed")),
+            "schema_fails": ("schema", SchemaReadError("dw failed")),
+            "catalog_cancelled": ("catalog", asyncio.CancelledError()),
+        }
+        side, exc = errors.get(mode, ("", None))
+        meta_fn = (
+            (lambda: fail_with("schema", exc))
+            if side == "catalog"
+            else _blocking_reader(
+                started["catalog"], cleaned["catalog"], states["catalog"]
+            )
+        )
+        dw_fn = (
+            (lambda: fail_with("catalog", exc))
+            if side == "schema"
+            else _blocking_reader(
+                started["schema"], cleaned["schema"], states["schema"]
+            )
+        )
+        metrics, events = QueryMetrics(), []
+        runtime = _preflight_runtime(
+            SimpleNamespace(get_query_catalog=meta_fn),
+            SimpleNamespace(get_schema_columns=dw_fn),
+            metrics,
+            events,
+        )
+        if mode == "request_cancelled":
+            task = asyncio.create_task(
+                node.assess_query({"query": "成交总额"}, runtime)
+            )
+            await asyncio.wait_for(started["catalog"].wait(), timeout=1.0)
+            await asyncio.wait_for(started["schema"].wait(), timeout=1.0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert all(
+                states[s].get("cancelled")
+                and cleaned[s].is_set()
+                and states[s]["task"].done()
+                for s in states
+            )
+            assert [e["status"] for e in events] == ["running"]
+        else:
+            survivor = "schema" if side == "catalog" else "catalog"
+            with pytest.raises(type(exc)):
+                await node.assess_query({"query": "成交总额"}, runtime)
+            assert states[survivor].get("cancelled") is True
+            assert cleaned[survivor].is_set() and states[survivor]["task"].done()
+            assert [e["status"] for e in events] == (
+                ["running"]
+                if isinstance(exc, asyncio.CancelledError)
+                else ["running", "error"]
+            )
+        assert (
+            len(metrics.phases["catalog_read"]) == 1
+            and len(metrics.phases["schema_read"]) == 1
+        )
+
+    asyncio.run(run())

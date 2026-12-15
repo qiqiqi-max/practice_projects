@@ -20,6 +20,10 @@ DIMENSIONS = {
     "品牌": ("dim_product", "product_id", "brand"),
 }
 NAMES = {"GMV", "AOV", "销量", "订单数"}
+GROUP_PATTERN = re.compile(
+    r"(?:按|各)(大区|地区|省份|商品类别|品类|品牌)(?:维度)?(?:(?:进行|来)?(?:分组|统计|汇总))?"
+)
+AREA_PATTERN = re.compile("(" + "|".join(REGIONS) + ")(?:地区|大区)?")
 
 
 def _shift(bound: int, months: int) -> int:
@@ -27,16 +31,57 @@ def _shift(bound: int, months: int) -> int:
     return year * 10000 + (month + 1) * 100 + 1
 
 
+def _normalize_text(value: str) -> str:
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", value).casefold())
+
+
+def _remove_span(text: str, start: int, end: int) -> str:
+    if start > 0 and text[start - 1] == ",":
+        return text[: start - 1] + text[end:]
+    if end < len(text) and text[end] == ",":
+        return text[:start] + text[end + 1 :]
+    return text[:start] + text[end:]
+
+
+def _build_aliases(catalog: dict) -> dict[str, set[str]]:
+    aliases: dict[str, set[str]] = {}
+    for metric in catalog["metrics"]:
+        for label in (metric["name"], *metric.get("alias", [])):
+            if normalized := _normalize_text(label):
+                aliases.setdefault(normalized, set()).add(metric["name"])
+    return aliases
+
+
+def _resolve_metric(token: str, aliases: dict[str, set[str]]) -> str | None:
+    if not token:
+        return None
+    normalized = token.replace("平均订单金额(aov)", "aov")
+    matches = aliases.get(normalized, set())
+    if len(matches) != 1 or not matches <= NAMES:
+        return None
+    return next(iter(matches))
+
+
 def parse_request(query: str, today: date, catalog: dict) -> dict | None:
-    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", query).casefold()).rstrip(
-        "。?!"
-    )
+    text = _normalize_text(query).rstrip("。?!")
     text = re.sub(r"^(?:请|帮我|查询|查看|统计|计算|汇总|展示)+", "", text)
+    if not text or text.startswith(",") or text.endswith(","):
+        return None
+    prev_month_year, prev_month_zero = divmod(today.year * 12 + today.month - 2, 12)
+    prev_quarter_year, prev_quarter_zero = divmod(
+        today.year * 4 + (today.month - 1) // 3 - 1, 4
+    )
     text = text.replace("今年", f"{today.year}年").replace(
         "去年", f"{today.year - 1}年"
     )
     text = text.replace("本月", f"{today.year}年{today.month}月").replace(
         "本季度", f"{today.year}年第{(today.month - 1) // 3 + 1}季度"
+    )
+    text = re.sub(r"上个?月", f"{prev_month_year}年{prev_month_zero + 1}月", text)
+    text = re.sub(
+        r"上个?季度",
+        f"{prev_quarter_year}年第{prev_quarter_zero + 1}季度",
+        text,
     )
     period = PERIOD.search(text)
     if not period:
@@ -47,48 +92,55 @@ def parse_request(query: str, today: date, catalog: dict) -> dict | None:
         return None
     if start < 10000101:
         return None
-    text = text[: period.start()] + text[period.end() :]
+    text = _remove_span(text, period.start(), period.end())
+    if PERIOD.search(text):
+        return None
     text = re.sub(r"^的?(?:统计|查询|查看|汇总)?", "", text)
     dimension = None
     region = None
     text = text.replace("商品品类", "品类")
-    group = re.search(
-        r"(?:按|各)(大区|地区|省份|商品类别|品类|品牌)(?:分组|统计|汇总)?", text
-    )
+    group = GROUP_PATTERN.search(text)
     if group:
         dimension = {"地区": "大区", "商品类别": "品类"}.get(group[1], group[1])
-        text = text[: group.start()] + text[group.end() :]
-    area = re.search("(" + "|".join(REGIONS) + ")(?:地区|大区)?", text)
+        text = _remove_span(text, group.start(), group.end())
+        if GROUP_PATTERN.search(text):
+            return None
+    area = AREA_PATTERN.search(text)
     if area:
         region = area[1]
-        text = text[: area.start()] + text[area.end() :]
+        text = _remove_span(text, area.start(), area.end())
+        if AREA_PATTERN.search(text):
+            return None
+    text = re.sub(r"^的?(?:统计|查询|查看|汇总)?", "", text)
+    aliases = _build_aliases(catalog)
     order = None
     if sort := re.search(
-        r",?(?:并)?按(gmv|aov|订单数|销量)(从高到低|从低到高|降序|升序)(?:排序)?$", text
+        r",?(?:并)?按(?:照)?([^,]+?)(从高到低|由高到低|从低到高|由低到高|降序|升序)(?:排序|排列)?$",
+        text,
     ):
         if not dimension:
             return None
+        metric_name = _resolve_metric(sort[1], aliases)
+        if not metric_name:
+            return None
         order = {
-            "metric": sort[1].upper(),
-            "direction": "DESC" if sort[2] in ("从高到低", "降序") else "ASC",
+            "metric": metric_name,
+            "direction": "DESC"
+            if sort[2] in ("从高到低", "由高到低", "降序")
+            else "ASC",
         }
         text = text[: sort.start()]
     comparison = None
-    if match := re.search(r"(同比|环比)(?:对比|比较|变化)?$", text):
+    if match := re.search(r",?(同比|环比)(?:对比|比较|变化)?$", text):
         comparison = match[1]
         text = text[: match.start()]
-    aliases = {}
-    for metric in catalog["metrics"]:
-        for label in (metric["name"], *metric.get("alias", [])):
-            aliases.setdefault(label.casefold(), set()).add(metric["name"])
     text = re.sub(r"(?:是多少|多少|是多少呢)$", "", text).strip("的")
-    text = text.replace("平均订单金额(aov)", "aov")
     names = []
     for token in re.split("以及|和|与|及|、|,", text):
-        matches = aliases.get(token, set())
-        if len(matches) != 1 or not matches <= NAMES:
+        metric_name = _resolve_metric(token, aliases)
+        if not metric_name:
             return None
-        names.append(next(iter(matches)))
+        names.append(metric_name)
     if order and (order["metric"] not in names or comparison):
         return None
     if len(names) != len(set(names)):
