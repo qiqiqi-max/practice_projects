@@ -65,7 +65,7 @@ class Graph:
         yield copy.deepcopy(self.event)
 
 
-def build(history):
+def build(history, *, knowledge_version="v1", source_generation="g1"):
     return QueryService(
         meta_mysql_repository=None,
         embedding_client=None,
@@ -75,21 +75,37 @@ def build(history):
         value_es_repository=None,
         query_history_repository=history,
         meta_session_factory=None,
+        knowledge_version=knowledge_version,
+        source_generation=source_generation,
     )
 
 
-def parent(status="clarify", turns=None):
+def parent(
+    status="clarify",
+    turns=None,
+    *,
+    source="default",
+    knowledge_version="v1",
+    source_generation="g1",
+):
+    response = {
+        **REPLY,
+        "clarification_context": {
+            "original_query": QUESTION,
+            "turns": copy.deepcopy(turns or []),
+        },
+    }
+    if source is not None:
+        response["source"] = source
+    if knowledge_version is not None:
+        response["knowledge_version"] = knowledge_version
+    if source_generation is not None:
+        response["source_generation"] = source_generation
     return SimpleNamespace(
         id=PARENT,
         status=status,
         query=QUESTION,
-        response={
-            **REPLY,
-            "clarification_context": {
-                "original_query": QUESTION,
-                "turns": copy.deepcopy(turns or []),
-            },
-        },
+        response=response,
     )
 
 
@@ -113,6 +129,9 @@ def test_assessment_reply_is_terminal_persisted_and_has_server_history_id(monkey
         "original_query": QUESTION,
         "turns": [],
     }
+    assert record.response["source"] == "default"
+    assert record.response["knowledge_version"] == "v1"
+    assert record.response["source_generation"] == "g1"
     assert history.errors == history.done == []
 
 
@@ -221,3 +240,36 @@ def test_valid_parent_is_resolved_by_server_before_streaming(monkeypatch):
     assert (
         graph.inputs[0]["clarification_context"]["turns"][0]["answer"] == "本月销售额"
     )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "status_code", "starts_graph"),
+    [
+        pytest.param({"source_generation": None}, 409, False, id="missing-generation"),
+        pytest.param(
+            {"source_generation": "g0"}, 409, False, id="different-generation"
+        ),
+        pytest.param({"knowledge_version": "v0"}, 409, False, id="different-knowledge"),
+        pytest.param({}, 200, True, id="current-generation"),
+    ],
+)
+def test_followup_checks_source_generation_and_knowledge_version_before_sse(
+    monkeypatch, overrides, status_code, starts_graph
+):
+    graph, history = Graph(), History(parent(**overrides))
+    monkeypatch.setattr(service_module, "graph", graph)
+    app = FastAPI()
+    app.include_router(query_router)
+    app.dependency_overrides[get_query_service] = lambda: build(history)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/query", json={"query": "本月销售额", "parent_history_id": PARENT}
+        )
+    assert response.status_code == status_code
+    if starts_graph:
+        assert "text/event-stream" in response.headers.get("content-type", "")
+        assert len(graph.inputs) == 1
+        assert graph.inputs[0]["clarification_context"]["original_query"] == QUESTION
+    else:
+        assert "text/event-stream" not in response.headers.get("content-type", "")
+        assert graph.inputs == []

@@ -32,7 +32,11 @@ from app.repositories.mysql.meta.query_history_repository import QueryHistoryRep
 from app.repositories.qdrant.column_qdrant_repository import ColumnQdrantRepository
 from app.repositories.qdrant.metric_qdrant_repository import MetricQdrantRepository
 from app.services.demo_query_service import run_demo_query
-from app.services.query_clarification import continue_clarification, historical_question
+from app.services.query_clarification import (
+    ClarificationError,
+    continue_clarification,
+    historical_question,
+)
 from app.services.regional_query import regional_events
 from app.services.result_summary import summarize_result
 
@@ -57,6 +61,7 @@ class QueryService:
         access: QueryAccess | None = None,
         knowledge_version: str | None = None,
         settings: SystemSettings | None = None,
+        source_generation: str | None = None,
     ):
         # MySQL 仓储分别负责元数据补全和真实数仓环境信息读取
         self.meta_mysql_repository = meta_mysql_repository
@@ -75,9 +80,25 @@ class QueryService:
         self.knowledge_version = knowledge_version
         self.source = "default"
         self.settings = settings or system_config.current
+        self.source_generation = source_generation
+
+    def require_current_source(self, context) -> None:
+        """续问前校验历史结果的来源与当前数据源完全一致。"""
+        if (
+            not self.source
+            or not self.source_generation
+            or not isinstance(context, dict)
+            or not context.get("source_generation")
+            or context.get("source") != self.source
+            or context.get("source_generation") != self.source_generation
+            or context.get("knowledge_version") != self.knowledge_version
+        ):
+            raise ClarificationError("数据源或知识库已更新，请重新查询", 409)
 
     async def prepare_clarification(self, parent_history_id: str, answer: str) -> dict:
         history = await self.query_history_repository.get_by_id(parent_history_id)
+        if history is not None:
+            self.require_current_source(history.response)
         return continue_clarification(history, answer)
 
     async def query(self, query: str, clarification_context: dict | None = None):
@@ -169,7 +190,9 @@ class QueryService:
             and hasattr(self.query_history_repository, "approved_examples")
         ):
             context["approved_examples"] = lambda: (
-                self.query_history_repository.approved_examples(self.knowledge_version)
+                self.query_history_repository.approved_examples(
+                    self.knowledge_version, self.source_generation
+                )
             )
         try:
             if self.demo_mode and self.access is None:
@@ -181,6 +204,7 @@ class QueryService:
                     metrics=metrics,
                     meta_mysql_repository=self.meta_mysql_repository,
                     knowledge_version=self.knowledge_version,
+                    source_generation=self.source_generation,
                 )
                 async with (
                     asyncio.timeout(self.settings.query_timeout),
@@ -221,24 +245,33 @@ class QueryService:
                         if chunk.get("status") not in {"clarify", "unsupported"}:
                             raise ValueError("问数检查返回了无效的业务回复")
                         chunk = {**chunk, "history_id": history_id}
+                        response = {**chunk, "clarification_context": input_context}
+                        if self.knowledge_version is not None:
+                            response["source"] = self.source
+                            response["knowledge_version"] = self.knowledge_version
+                        if self.source_generation:
+                            response["source"] = self.source
+                            response["source_generation"] = self.source_generation
                         await self.query_history_repository.mark_response(
                             history_id,
-                            {**chunk, "clarification_context": input_context},
+                            response,
                         )
                         metrics.outcome = chunk["status"]
                     elif chunk.get("type") == "result":
                         if self.knowledge_version is not None:
-                            chunk = {
-                                **chunk,
-                                "result_context": {
-                                    "metrics": [],
-                                    "date_filters": [],
-                                    **(chunk.get("result_context") or {}),
-                                    "knowledge_version": self.knowledge_version,
-                                    "source": self.source,
-                                    "estimated_rows": metrics.estimated_rows,
-                                },
+                            result_context = {
+                                "metrics": [],
+                                "date_filters": [],
+                                **(chunk.get("result_context") or {}),
+                                "knowledge_version": self.knowledge_version,
+                                "source": self.source,
                             }
+                            if self.source_generation:
+                                result_context["source_generation"] = (
+                                    self.source_generation
+                                )
+                            result_context["estimated_rows"] = metrics.estimated_rows
+                            chunk = {**chunk, "result_context": result_context}
                         data = chunk.get("data")
                         # 截断标记不单独落库，体现在持久化的摘要文案里
                         summary = summarize_result(

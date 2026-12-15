@@ -265,6 +265,7 @@ def test_database_switch_leases_both_pools_until_request_finishes(
 
     async def run():
         async with mysql.pin_databases() as first, mysql.pin_databases() as second:
+            original_source_generation = first.source_generation
             changed = await service.save(SettingsUpdate.model_validate(body))
             assert changed == service.read()
             assert not changed["restart_required"]
@@ -273,11 +274,17 @@ def test_database_switch_leases_both_pools_until_request_finishes(
             assert meta.config.password == "replaced-password"
             assert service._config.db_dw.database == "second_dw"
             assert first.meta is second.meta is original_meta
+            assert (
+                first.source_generation
+                == second.source_generation
+                == original_source_generation
+            )
             assert first.meta.session_factory is original_factory
             assert first.dw is second.dw is original_dw
             async with mysql.pin_databases() as current:
                 assert current.meta is meta.pool and current.meta is not original_meta
                 assert current.dw is dw.pool and current.dw is not original_dw
+                assert current.source_generation != original_source_generation
                 assert current.dw.session_factory.kw["bind"] is dw.engine
                 assert current.meta.session_factory.kw["bind"] is meta.engine
             for pool in (original_meta, original_dw):
@@ -289,6 +296,28 @@ def test_database_switch_leases_both_pools_until_request_finishes(
         await dw.close()
 
     asyncio.run(run())
+
+
+def test_database_source_generation_depends_on_routing_coordinates():
+    from dataclasses import replace
+
+    from app.clients.mysql_client_manager import DatabaseSnapshot, MySQLPool
+    from app.conf.app_config import DBConfig
+    from app.conf.system_settings import SystemSettings
+
+    cfg = DBConfig("localhost", 3306, "reader", "fake", "dw")
+    meta = MySQLPool(cfg)
+
+    def generation(**changes):
+        return DatabaseSnapshot(
+            meta, MySQLPool(replace(cfg, **changes)), SystemSettings()
+        ).source_generation
+
+    initial = generation()
+    assert generation(user="other", password="changed") == initial
+    assert generation(host="elsewhere") != initial
+    assert generation(port=3307) != initial
+    assert generation(database="other_dw") != initial
 
 
 @pytest.mark.parametrize("failure", ["db_meta", "db_dw", "write"])

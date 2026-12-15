@@ -8,6 +8,8 @@ MySQL 客户端管理器
 """
 
 import asyncio
+import hashlib
+import json
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
@@ -106,6 +108,16 @@ class DatabaseSnapshot:
     meta: MySQLPool
     dw: MySQLPool
     settings: SystemSettings
+
+    @property
+    def source_generation(self) -> str:
+        config = self.dw.config
+        identity = json.dumps(
+            [config.host.strip().casefold(), config.port, config.database],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(f"mysql:{identity}".encode("utf-8")).hexdigest()
 
 
 @asynccontextmanager

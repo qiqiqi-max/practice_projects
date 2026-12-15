@@ -107,12 +107,13 @@ export async function sendFeedback(id: string, helpful: boolean) {
     if (!response.ok) throw new Error("无法保存反馈，请刷新记录。");
 }
 
-export async function fetchQueryHistory(limit = 20): Promise<QueryHistorySummary[]> {
+export async function fetchQueryHistory(limit = 20, signal?: AbortSignal): Promise<QueryHistorySummary[]> {
+    const timeout = AbortSignal.timeout(10_000);
     const response = await requestWithSession(`${API_BASE_URL}/api/query/history?limit=${limit}`, {
         headers: {
             Accept: "application/json",
         },
-        signal: AbortSignal.timeout(10_000),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
 
     if (!response.ok) {

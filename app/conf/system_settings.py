@@ -12,6 +12,8 @@ from app.conf.app_config import app_config, project_root, resolve_project_path
 
 Level = Literal["TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"]
 
+MAX_QUERY_TIMEOUT_SECONDS = 1800
+
 
 def price(name: str) -> float | None:
     try:
@@ -74,7 +76,7 @@ def default_logs() -> LogOptions:
 
 
 class SystemSettings(Options):
-    query_timeout: int = Field(default=120, ge=1, le=1800)
+    query_timeout: int = Field(default=120, ge=1, le=MAX_QUERY_TIMEOUT_SECONDS)
     sql_timeout: int = Field(default=30, ge=1, le=600)
     max_rows: int = Field(default=1000, ge=1, le=100000)
     sql_corrections: int = Field(default=2, ge=0, le=5)

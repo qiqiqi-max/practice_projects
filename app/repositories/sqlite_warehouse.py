@@ -1,6 +1,8 @@
 """Read-only local order snapshots. Only server-compiled metric queries may run."""
 
 import asyncio
+import hashlib
+import json
 import re
 import sqlite3
 import time
@@ -28,9 +30,33 @@ class SnapshotWarehouse:
 
     def __init__(self, path, *, settings: SystemSettings | None = None):
         self.settings = settings or system_config.current
-        self.path = path
+        self.path = path.resolve()
+        self.source_generation: str = self._compute_source_generation()
         self.schema = {}
         self.keys = {}
+
+    def _compute_source_generation(self) -> str:
+        try:
+            stat = self.path.stat()
+        except OSError as exc:
+            raise ValueError("数据快照不可用，请重试") from exc
+        identity = json.dumps(
+            [
+                str(self.path),
+                stat.st_dev,
+                stat.st_ino,
+                stat.st_size,
+                stat.st_mtime_ns,
+                stat.st_ctime_ns,
+            ],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(f"sqlite:{identity}".encode("utf-8")).hexdigest()
+
+    def _assert_source_generation(self):
+        if self._compute_source_generation() != self.source_generation:
+            raise ValueError("数据快照已变化，请重试")
 
     def _read(self, operation):
         with closing(
@@ -38,11 +64,14 @@ class SnapshotWarehouse:
                 self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=3
             )
         ) as db:
+            self._assert_source_generation()
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA trusted_schema=OFF")
             deadline = time.monotonic() + self.settings.sql_timeout
             db.set_progress_handler(lambda: int(time.monotonic() > deadline), 10000)
-            return operation(db)
+            result = operation(db)
+            self._assert_source_generation()
+            return result
 
     async def get_schema_columns(self):
         def inspect(db):

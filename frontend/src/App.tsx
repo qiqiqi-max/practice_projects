@@ -112,8 +112,10 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
   const [historyStatus, setHistoryStatus] = useState<"loading" | "ready" | "error">("loading");
   const [loadingHistoryId, setLoadingHistoryId] = useState<string | null>(null);
   const [historyError, setHistoryError] = useState<{ run: RunSummary; message: string } | null>(null);
+  const historyListController = useRef<AbortController | null>(null);
   const historyController = useRef<AbortController | null>(null);
   const historyLoadId = useRef<string | null>(null);
+  const historyRefreshId = useRef(0);
   const drawerButtonRef = useRef<HTMLButtonElement>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -156,21 +158,39 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
     }
   }, [enterprise, recentRuns]);
 
+  const cancelHistoryList = () => {
+    historyListController.current?.abort();
+    historyListController.current = null;
+    setHistoryStatus("ready");
+  };
+
   const refreshHistory = async () => {
+    const refreshId = ++historyRefreshId.current;
+    historyListController.current?.abort();
+    const controller = new AbortController();
+    historyListController.current = controller;
     setHistoryStatus("loading");
     try {
-      const histories = await fetchQueryHistory(MAX_RECENT_RUNS);
+      const histories = await fetchQueryHistory(MAX_RECENT_RUNS, controller.signal);
+      if (controller.signal.aborted || refreshId !== historyRefreshId.current) return;
       setRecentRuns(histories.map(historyToRun));
       setHistoryStatus("ready");
     } catch {
+      if (controller.signal.aborted || refreshId !== historyRefreshId.current) return;
       setHistoryStatus("error");
       // 后端历史不可用时保留本地记录，不打断当前问数流程
+    } finally {
+      if (historyListController.current === controller) historyListController.current = null;
     }
   };
 
   useEffect(() => {
     void refreshHistory();
-    return () => historyController.current?.abort();
+    return () => {
+      historyListController.current?.abort();
+      historyController.current?.abort();
+      historyRefreshId.current++;
+    };
   }, []);
 
   const cancelHistoryLoad = () => {
@@ -242,6 +262,7 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
     const query = rawQuery.trim();
     if (!query || isStreaming) return;
     cancelHistoryLoad();
+    cancelHistoryList();
 
     const startedAt = Date.now();
     const parentHistoryId = pendingParentHistoryId ?? undefined;
@@ -271,6 +292,8 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
     setRecentRuns((current) =>
       upsertRun(current, runId, { query, status: "running", summary: "连接中...", updatedAt: startedAt }),
     );
+    // 本地乐观记录必须先于任何尚未返回的刷新响应落地。
+    historyRefreshId.current++;
 
     const patchRun = (patch: Partial<Omit<RunSummary, "id" | "createdAt">>) => {
       setRecentRuns((current) => upsertRun(current, runId, patch));
@@ -448,6 +471,7 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
       setHistoryError((current) => current?.run.id === run.id ? null : current);
       setRecentRuns((current) => current.filter((item) => item.id !== run.id));
       setActiveRunId((current) => current === run.id ? null : current);
+      cancelHistoryList();
     } catch (error) {
       window.alert(error instanceof Error ? error.message : "删除失败，请稍后重试。");
     }

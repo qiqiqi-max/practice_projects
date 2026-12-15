@@ -198,7 +198,42 @@ def smoke(browser, width):
             handler.fulfill(status=404)
 
     page.route("**/*", route)
+    if width >= 1024:
+        page.add_init_script(
+            """
+            (() => {
+              const originalFetch = window.fetch.bind(window);
+              let held = false;
+              window.fetch = async (input, init) => {
+                const rawUrl =
+                  typeof input === "string" ? input : input?.url || String(input);
+                const url = new URL(rawUrl, location.href);
+                const method = (init?.method || input?.method || "GET").toUpperCase();
+                if (
+                  held ||
+                  method !== "GET" ||
+                  url.pathname !== "/api/query/history" ||
+                  url.searchParams.get("limit") !== "6"
+                ) {
+                  return originalFetch(input, init);
+                }
+                const response = await originalFetch(input, init);
+                if (!response.ok) return response;
+                const data = await response.json();
+                if (!held && Array.isArray(data) && data.length === 0) {
+                  held = true;
+                  await new Promise((resolve) => {
+                    window.releaseOldHistory = () => resolve();
+                  });
+                }
+                return Response.json(data);
+              };
+            })();
+            """
+        )
     page.goto("http://localhost/")
+    if width >= 1024:
+        page.wait_for_function("() => typeof window.releaseOldHistory === 'function'")
     screenshot_dir = os.environ.get("SDQA_SCREENSHOT_DIR")
 
     def capture(state):
@@ -244,6 +279,23 @@ def smoke(browser, width):
     textbox.fill(item["query"])
     textbox.press("Enter")
     expect(page.get_by_text("品牌30 的 GMV 最高。")).to_be_visible()
+    if width >= 1024:
+        page.wait_for_function(
+            """
+            (queryId) => {
+              const runs = JSON.parse(
+                localStorage.getItem("smart-data-querying-agent.recent-runs") || "[]"
+              );
+              return runs.some((run) => run && run.id === queryId);
+            }
+            """,
+            arg=item["id"],
+        )
+        page.evaluate("window.releaseOldHistory()")
+        page.evaluate(
+            "() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
+        )
+        expect(page.locator("aside").get_by_text(item["query"]).first).to_be_visible()
     button("按数值排名").click()
     page.get_by_label("选择指标").select_option("")
     expect(page.get_by_text(re.compile("堆叠总长"))).to_be_visible()

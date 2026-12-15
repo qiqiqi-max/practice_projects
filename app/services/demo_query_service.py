@@ -735,6 +735,7 @@ async def run_demo_query(
     metrics: QueryMetrics | None = None,
     meta_mysql_repository: MetaMySQLRepository | None = None,
     knowledge_version: str | None = None,
+    source_generation: str | None = None,
 ) -> AsyncIterator[str]:
     """执行一条本地演示问数流程，并返回 SSE 文本片段。"""
 
@@ -787,6 +788,8 @@ async def run_demo_query(
         context = result_context(sql, snapshot["metric_infos"])
         if knowledge_version is not None:
             context["knowledge_version"] = knowledge_version
+        if source_generation:
+            context["source_generation"] = source_generation
         yield writer({"type": "progress", "step": "执行SQL", "status": "success"})
         summary = summarize_result(result, truncated=truncated)
         await query_history_repository.mark_done(

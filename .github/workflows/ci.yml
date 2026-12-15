@@ -25,6 +25,20 @@ jobs:
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync ruff format --check .
       - run: uv run --no-sync pytest -q
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: frontend
+      - run: pnpm build
+        working-directory: frontend
+      - run: uv run --no-sync --with playwright==1.65.2 python -m playwright install chromium --only-shell
+      - run: uv run --no-sync --with playwright==1.65.2 python frontend/fastapi_browser_integration.py
 
   frontend:
     runs-on: ubuntu-latest

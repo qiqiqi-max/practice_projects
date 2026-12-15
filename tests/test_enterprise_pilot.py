@@ -291,7 +291,7 @@ def terminal(response):
     return events[-1]
 
 
-def test_oidc_and_department_isolation_through_normal_routes(pilot):
+def test_oidc_and_department_isolation_through_normal_routes(pilot, monkeypatch):
     app, issuer, meta = pilot
     with (
         TestClient(app, base_url=PUBLIC) as north,
@@ -393,6 +393,23 @@ def test_oidc_and_department_isolation_through_normal_routes(pilot):
             east.post("/api/query", json=answer, headers=east_headers).status_code
             == 404
         )
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                "app.clients.mysql_client_manager.DatabaseSnapshot.source_generation",
+                property(lambda self: "different-source"),
+            )
+            assert (
+                north.post(
+                    "/api/query",
+                    json={"query": "改为2025年1月", "analysis_history_id": north_id},
+                    headers=north_headers,
+                ).status_code
+                == 409
+            )
+            assert (
+                north.post("/api/query", json=answer, headers=north_headers).status_code
+                == 409
+            )
         continued = terminal(
             north.post("/api/query", json=answer, headers=north_headers)
         )

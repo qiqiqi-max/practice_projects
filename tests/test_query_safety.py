@@ -10,7 +10,6 @@ from app.agent.sql_utils import clean_llm_sql
 from app.models.query_history import QueryHistoryMySQL
 from app.repositories.mysql.dw.dw_mysql_repository import DWMySQLRepository
 from app.repositories.mysql.meta.query_history_repository import (
-    RUNNING_STALE_MINUTES,
     QueryHistoryRepository,
     QueryHistoryRunningError,
 )
@@ -282,13 +281,20 @@ def test_delete_rejects_active_running_history():
     assert session.deleted is None
 
 
+def test_delete_rejects_valid_long_running_history():
+    session = _FakeSession(_history("running", minutes_ago=15))
+    with pytest.raises(QueryHistoryRunningError):
+        asyncio.run(QueryHistoryRepository(session).delete("h1"))
+    assert session.deleted is None
+
+
 @pytest.mark.parametrize(
     ("status", "minutes_ago"),
     [
         ("done", 1),
         ("error", 1),
         ("stopped", 1),
-        ("running", RUNNING_STALE_MINUTES + 1),
+        ("running", 32),
     ],
 )
 def test_delete_allows_finished_or_stale_history(status, minutes_ago):

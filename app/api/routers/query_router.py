@@ -91,8 +91,13 @@ async def query_handler(
         path = local_sources().get(query.source)
         if not path:
             raise HTTPException(404, "找不到指定数据源")
-        query_service.dw_mysql_repository = SnapshotWarehouse(path, settings=settings)
+        try:
+            snapshot = SnapshotWarehouse(path, settings=settings)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(404, "找不到指定数据源") from exc
+        query_service.dw_mysql_repository = snapshot
         query_service.source = query.source
+        query_service.source_generation = snapshot.source_generation
     if query.analysis_history_id:
         if query_service.demo_mode and query_service.access is None:
             raise HTTPException(409, "该模式仅支持补充待澄清的问题")
@@ -100,6 +105,8 @@ async def query_handler(
             query.analysis_history_id
         )
         try:
+            if parent is not None:
+                query_service.require_current_source(parent.result_context)
             if query_service.access:
                 query.query = continue_regional_period(
                     parent, query.query, query_service.knowledge_version

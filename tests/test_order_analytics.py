@@ -1,4 +1,5 @@
 import asyncio
+import os
 import sqlite3
 from contextlib import closing
 from datetime import date
@@ -227,6 +228,7 @@ def test_full_offline_api_with_two_sources_and_history(
     monkeypatch.setattr(query_router, "local_sources", lambda: {"daily": path})
     monkeypatch.setattr(query_router.app_config, "demo_mode", False)
     records = {}
+    generation = "g1"
 
     class History:
         async def create(self, key, query):
@@ -262,6 +264,7 @@ def test_full_offline_api_with_two_sources_and_history(
             History(),
             None,
             knowledge_version="v1",
+            source_generation=generation,
         )
 
     app = FastAPI()
@@ -328,6 +331,40 @@ def test_full_offline_api_with_two_sources_and_history(
                 },
             ).status_code
             == 422
+        )
+
+        generation = "g2"
+        assert (
+            client.post(
+                "/api/query",
+                json={"query": "同比", "analysis_history_id": first["history_id"]},
+            ).status_code
+            == 409
+        )
+
+        old_snapshot = SnapshotWarehouse(path)
+        replacement = tmp_path / "daily-replacement.sqlite"
+        with closing(sqlite3.connect(replacement)) as db:
+            warehouse.db.backup(db)
+        os.replace(replacement, path)
+        with pytest.raises(ValueError):
+            asyncio.run(old_snapshot.run("SELECT 1"))
+        assert (
+            client.post(
+                "/api/query",
+                json={
+                    "query": "统计2025年1月GMV和订单数",
+                    "source": "daily",
+                    "analysis_history_id": snapshot["history_id"],
+                },
+            ).status_code
+            == 409
+        )
+        fresh = ask("统计2025年1月GMV和订单数", source="daily")
+        assert fresh["type"] == "result"
+        assert (
+            fresh["result_context"]["source_generation"]
+            != snapshot["result_context"]["source_generation"]
         )
 
 

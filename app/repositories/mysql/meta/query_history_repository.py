@@ -11,14 +11,15 @@ from typing import Any
 from sqlalchemy import Connection, desc, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.conf.system_settings import MAX_QUERY_TIMEOUT_SECONDS
 from app.core.query_access import QueryAccess, history_owner
 from app.entities.query_history import QueryHistory, QueryHistorySummary
 from app.models.query_history import QueryHistoryMySQL
 from app.repositories.mysql.meta.schema import ensure_nullable_columns
 from app.services.result_summary import count_result_rows
 
-# running 状态超过该时长仍未更新，视为服务重启或连接中断遗留的记录
-RUNNING_STALE_MINUTES = 10
+# 删除保护必须覆盖配置允许的最长查询，否则合法长执行会被误判为中断并删除。
+RUNNING_DELETE_GRACE_SECONDS = MAX_QUERY_TIMEOUT_SECONDS + 60
 
 
 def ensure_query_history_columns(connection: Connection) -> list[str]:
@@ -88,6 +89,7 @@ class QueryHistoryRepository:
             status="running",
             summary="连接中...",
             row_count=0,
+            updated_at=datetime.now(),
             **history_owner(self.access),
         )
         self.session.add(model)
@@ -208,8 +210,8 @@ class QueryHistoryRepository:
         await self.session.commit()
         return True
 
-    async def approved_examples(self, version: str):
-        if self.access or not version:
+    async def approved_examples(self, version: str, source_generation: str | None):
+        if self.access or not version or not source_generation:
             return []
         history = QueryHistoryMySQL
         rows = await self.session.execute(
@@ -219,6 +221,9 @@ class QueryHistoryRepository:
                 history.status == "done",
                 history.result_context["approved"].as_boolean().is_(True),
                 history.result_context["knowledge_version"].as_string() == version,
+                history.result_context["source_generation"].as_string()
+                == source_generation,
+                history.result_context["source"].as_string() == "default",
             )
             .order_by(desc(history.updated_at))
             .limit(24)
@@ -229,29 +234,30 @@ class QueryHistoryRepository:
             if ctx.get("source", "default") == "default" and ctx.get("approved") is True
         ]
 
-    async def delete(self, history_id: str) -> bool:
+    async def delete(self, history_id: str, *, now: datetime | None = None) -> bool:
         """删除指定的查询历史记录，仍在运行的记录不允许删除。"""
         model = await self._get_owned(history_id)
         if not model:
             return False
-        # 超过时限仍为 running 的记录视为已中断，允许删除，避免永远删不掉
-        stale_before = datetime.now() - timedelta(minutes=RUNNING_STALE_MINUTES)
-        if model.status == "running" and model.updated_at >= stale_before:
+        # 合法查询最长可运行 1800 秒；保护窗口覆盖完整时长和收尾时间。
+        # updated_at 缺失时按新记录处理，宁可暂时拒绝删除也不能误删有效运行。
+        current = now or datetime.now()
+        updated_at = model.updated_at or current
+        stale_before = current - timedelta(seconds=RUNNING_DELETE_GRACE_SECONDS)
+        if model.status == "running" and updated_at >= stale_before:
             raise QueryHistoryRunningError(history_id)
         await self.session.delete(model)
         await self.session.commit()
         return True
 
-    async def mark_stale_running(
-        self, max_age_minutes: int = RUNNING_STALE_MINUTES
-    ) -> int:
-        """将服务重启前遗留的运行记录标记为失败。"""
+    async def mark_stale_running(self, *, startup_time: datetime | None = None) -> int:
+        """将服务启动前遗留的运行记录标记为失败。"""
+        boundary = startup_time or datetime.now()
         result = await self.session.execute(
             update(QueryHistoryMySQL)
             .where(
                 QueryHistoryMySQL.status == "running",
-                QueryHistoryMySQL.updated_at
-                < datetime.now() - timedelta(minutes=max_age_minutes),
+                QueryHistoryMySQL.updated_at < boundary,
             )
             .values(
                 status="error",

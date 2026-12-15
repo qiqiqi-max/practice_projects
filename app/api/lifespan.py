@@ -8,6 +8,7 @@ FastAPI 应用生命周期管理
 
 import asyncio
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
+from datetime import datetime
 
 from fastapi import FastAPI
 
@@ -50,6 +51,16 @@ async def refresh_knowledge_readiness(service) -> None:
         maintenance.set_available(True)
 
 
+async def recover_stale_queries(startup_time: datetime) -> None:
+    """Recover interrupted queries from before this process started."""
+    async with meta_mysql_client_manager.session_factory() as session:
+        recovered = await QueryHistoryRepository(session).mark_stale_running(
+            startup_time=startup_time
+        )
+    if recovered:
+        logger.info("启动恢复：已将 {} 条中断查询标记为失败", recovered)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.storage_lock = ExitStack()
@@ -72,6 +83,7 @@ async def start_model_pool(stack: AsyncExitStack):
 async def _run_lifespan(app: FastAPI):
     """管理应用启动和关闭两个阶段的外部资源"""
 
+    startup_time = datetime.now()
     knowledge_service.recover()
     version = knowledge_service.active_version()
     initialize_legacy = (
@@ -104,8 +116,7 @@ async def _run_lifespan(app: FastAPI):
                     if columns:
                         logger.info("{} 已补齐新列：{}", table, ", ".join(columns))
 
-        async with meta_mysql_client_manager.session_factory() as session:
-            await QueryHistoryRepository(session).mark_stale_running()
+        await recover_stale_queries(startup_time)
     except Exception as exc:
         logger.exception("Meta MySQL 初始化失败")
         raise RuntimeError(f"Meta MySQL 初始化失败：{exc}") from exc

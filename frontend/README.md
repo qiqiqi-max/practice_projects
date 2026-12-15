@@ -47,3 +47,21 @@ VITE_DEV_PROXY_TARGET=http://127.0.0.1:8001
 ```bash
 VITE_API_BASE_URL=http://127.0.0.1:8001
 ```
+
+## 浏览器联调测试
+
+`frontend/fastapi_browser_integration.py` 使用临时 SQLite 数据启动真实 FastAPI 服务，由 Chromium 打开构建后的前端，通过页面提交一次查询，并校验 SSE 结果、历史列表/详情接口与页面表格一致，不 mock HTTP 响应。
+
+在仓库根目录执行：
+
+```bash
+uv sync --locked
+cd frontend
+pnpm install --frozen-lockfile
+pnpm build
+cd ..
+uv run --no-sync --with playwright==1.65.2 python -m playwright install chromium --only-shell
+uv run --no-sync --with playwright==1.65.2 python frontend/fastapi_browser_integration.py
+```
+
+CI 的 Windows `backend` job 在 `uv sync --locked` 后执行前端构建和上述联调步骤；原有 `frontend` job 中的 `python smoke.py` 保持不变。

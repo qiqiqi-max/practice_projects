@@ -202,12 +202,35 @@ def test_feedback_and_approved_example_isolation(history_store, history_client):
     engine, _ = history_store
     with Session(engine) as session:
         row = session.get(QueryHistoryMySQL, "done")
-        row.result_context = {"knowledge_version": "v1", "source": "default"}
+        row.result_context = {
+            "knowledge_version": "v1",
+            "source": "default",
+            "source_generation": "g1",
+        }
+        session.add(
+            QueryHistoryMySQL(
+                id="legacy-approved",
+                query="legacy",
+                status="done",
+                summary="legacy",
+                sql="SELECT 1",
+                row_count=1,
+                created_at=datetime.now(),
+                updated_at=datetime.now(),
+                result_context={
+                    "knowledge_version": "v1",
+                    "source": "default",
+                    "approved": True,
+                },
+            )
+        )
         session.commit()
         repo = QueryHistoryRepository(AsyncSessionAdapter(session))
         assert asyncio.run(repo.review("done", approved=True))
-        assert len(asyncio.run(repo.approved_examples("v1"))) == 1
-        assert asyncio.run(repo.approved_examples("v2")) == []
+        assert len(asyncio.run(repo.approved_examples("v1", "g1"))) == 1
+        assert asyncio.run(repo.approved_examples("v1", "g2")) == []
+        assert asyncio.run(repo.approved_examples("v1", None)) == []
+        assert asyncio.run(repo.approved_examples("v2", "g1")) == []
     assert (
         history_client.put("/api/query/history/done/feedback?helpful=false").status_code
         == 200
@@ -218,5 +241,5 @@ def test_feedback_and_approved_example_isolation(history_store, history_client):
     )
     with Session(engine) as session:
         repo = QueryHistoryRepository(AsyncSessionAdapter(session))
-        assert not asyncio.run(repo.approved_examples("v1"))
+        assert not asyncio.run(repo.approved_examples("v1", "g1"))
         assert not asyncio.run(repo.review("done", approved=True))

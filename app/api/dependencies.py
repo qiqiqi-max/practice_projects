@@ -172,4 +172,5 @@ async def get_query_service(
         access=access,
         knowledge_version=version,
         settings=databases.settings,
+        source_generation=databases.source_generation,
     )
