@@ -12,6 +12,7 @@ type ComposerProps = {
   onSubmit: () => void;
   onStop: () => void;
   isClarifying?: boolean;
+  choices?: Record<string, string[]>;
 };
 
 export function Composer({
@@ -24,6 +25,7 @@ export function Composer({
   onSubmit,
   onStop,
   isClarifying = false,
+  choices,
 }: ComposerProps) {
   useLayoutEffect(() => {
     const textarea = inputRef.current;
@@ -49,6 +51,30 @@ export function Composer({
     <form onSubmit={submit} className="query-composer relative">
       <label htmlFor="query-input" className={isClarifying ? "composer-label" : "sr-only"}>{isClarifying ? "补充查询条件" : "查询问题"}</label>
       {isClarifying && <p className="mb-2 text-sm text-slate-600">这条补充会接着上一条问题分析。要提新问题，请新建分析。</p>}
+      {isClarifying && choices && (
+        <div className="mb-3 flex flex-col gap-1.5">
+          {Object.entries(choices).map(([label, options]) => (
+            <div key={label} role="group" aria-label={label} className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-xs font-medium text-slate-600">{label}</span>
+              {options.map(option => {
+                const parts = value.split("，").filter(Boolean);
+                const selected = parts.includes(option);
+                const next = parts.filter(part => !options.includes(part));
+                if (!selected) next.push(option);
+                const draft = next.join("，");
+                return (
+                  <button key={option} type="button" aria-pressed={selected} disabled={draft.length > 500}
+                    className={cn("min-h-8 rounded-full border px-3 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 disabled:opacity-50",
+                      selected ? "border-brand-600 bg-brand-600 text-white" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50")}
+                    onClick={() => { onChange(draft); inputRef.current?.focus(); }}>
+                    {option}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      )}
       <div className="composer-row">
         <Sparkles className="composer-icon" size={21} aria-hidden="true" />
         <textarea

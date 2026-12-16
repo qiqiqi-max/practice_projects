@@ -620,6 +620,7 @@ export default function App({ enterprise = false, allowAdmin = true }: { enterpr
               inputRef={inputRef}
               onStop={stopQuery}
               isClarifying={Boolean(pendingParentHistoryId)}
+              choices={pendingParentHistoryId ? messages.at(-1)?.response?.choices : undefined}
             />
           </div>
         </div>

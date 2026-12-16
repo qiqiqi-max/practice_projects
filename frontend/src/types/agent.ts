@@ -49,6 +49,7 @@ export type QueryResponse = {
   message: string;
   questions: string[];
   missing_information: string[];
+  choices?: Record<string, string[]>;
 };
 
 export type AssessmentEvent = QueryResponse & {

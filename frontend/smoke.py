@@ -188,6 +188,20 @@ def smoke(browser, width):
                 "result_context": item["result_context"],
                 "sql": item["sql"],
             }
+            if requests[-1]["query"] == "最近销售怎么样":
+                result = {
+                    "type": "assessment",
+                    "history_id": item["id"],
+                    "status": "clarify",
+                    "reason": "ambiguous_query",
+                    "message": "请确认统计时间和销售指标。",
+                    "questions": ["想看哪个时间段？", "想看哪个指标？"],
+                    "missing_information": [],
+                    "choices": {
+                        "时间": ["本月", "上个月", "本季度", "上季度", "今年", "去年"],
+                        "指标": ["销售额", "订单数", "销量", "客单价"],
+                    },
+                }
             handler.fulfill(
                 body="data: " + json.dumps(result) + "\n\n",
                 content_type="text/event-stream",
@@ -353,6 +367,21 @@ def smoke(browser, width):
         book = load_workbook(data)
         assert book["期间对比"]["E2"].value == 12.5
         book.close()
+    page.get_by_label("数据源").select_option("default")
+    textbox.fill("最近销售怎么样")
+    textbox.press("Enter")
+    button("上个月").click()
+    button("订单数").click()
+    button("销售额").click()
+    expect(textbox).to_have_value("上个月，销售额")
+    expect(button("销售额")).to_have_attribute("aria-pressed", "true")
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    check_bottom_composer()
+    button("提交补充").click()
+    expect(page.get_by_text("品牌30 的 GMV 最高。")).to_be_visible()
+    assert requests[-1]["parent_history_id"] == item["id"]
+    assert requests[-1]["query"] == "上个月，销售额"
+    expect(button("上个月")).to_have_count(0)
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     if width > 1000:
         item["result_context"].update(source="default", helpful=True)

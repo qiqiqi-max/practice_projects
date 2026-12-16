@@ -18,6 +18,7 @@ from app.agent.query_assessment import (
     validate_assessment,
     verified_catalog,
 )
+from app.agent.sales_clarification import resolve_sales, sales_choices
 from app.agent.state import DataAgentState
 from app.core.query_metrics import QueryMetrics, measure_phase
 from app.prompt.prompt_loader import load_prompt
@@ -74,9 +75,20 @@ async def assess_query(state: DataAgentState, runtime: Runtime[DataAgentContext]
             context["original_query"],
             *(turn["answer"] for turn in context["turns"]),
         ]
-        if not context.get("turns") and (
-            fast := compile_metric_query(state["query"], today, catalog)
-        ):
+        snapshot = getattr(
+            runtime.context["dw_mysql_repository"], "template_only", False
+        )
+        fast = (
+            None
+            if context.get("turns")
+            else compile_metric_query(state["query"], today, catalog)
+        )
+        sales = (
+            None if fast or snapshot else resolve_sales(user_statements, today, catalog)
+        )
+        if isinstance(sales, dict):
+            fast = sales
+        if fast:
             if metrics:
                 metrics.query_path = "template"
             writer({"type": "progress", "step": step, "status": "success"})
@@ -84,7 +96,9 @@ async def assess_query(state: DataAgentState, runtime: Runtime[DataAgentContext]
                 {"type": "progress", "step": "按已发布指标生成SQL", "status": "success"}
             )
             return {**fast, "query_catalog": catalog, "date_info": date_info}
-        if getattr(runtime.context["dw_mysql_repository"], "template_only", False):
+        if isinstance(sales, QueryAssessment):
+            assessment = sales
+        elif snapshot:
             assessment = QueryAssessment(
                 status="unsupported",
                 reason="missing_data",
@@ -136,7 +150,10 @@ async def assess_query(state: DataAgentState, runtime: Runtime[DataAgentContext]
             )
         writer({"type": "progress", "step": step, "status": "success"})
         if assessment.status != "ready":
-            writer({"type": "assessment", **assessment.reply()})
+            reply = assessment.reply()
+            if isinstance(sales, QueryAssessment):
+                reply["choices"] = sales_choices(sales)
+            writer({"type": "assessment", **reply})
         return {
             "assessment": assessment.model_dump(),
             "query": assessment.resolved_query
